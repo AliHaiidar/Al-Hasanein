@@ -11,3 +11,98 @@ generator client {
 datasource db {
   provider = "postgresql"
 }
+enum product_status {
+  draft
+  published
+}
+
+enum order_status {
+  new
+  confirmed
+  out_for_delivery
+  delivered
+  cancelled
+}
+
+enum payment_status {
+  unpaid
+  paid
+}
+
+enum staff_role {
+  owner
+  staff
+}
+model category{
+  id Int @id @default(autoincrement())
+  name_ar String 
+  is_active Boolean @default(true)
+  created_at DateTime @default(now())
+}
+model product{
+  id Int @id @default(autoincrement())
+  category_id Int
+  name_ar String
+  product_code String @unique
+  description_ar String
+  price_usd Float
+  stock_quantity Int @default(0)
+  status product_status @default(draft)
+  specs Json
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+}
+model productImage{
+  id Int @id @default(autoincrement())
+  product_id Int
+  image_url String
+  is_main Boolean @default(false)
+  sort_order Int @default(0)
+  created_at DateTime @default(now())
+}
+model deliveryAreas{
+  id Int @id @default(autoincrement())
+  name_ar String
+  fee_usd Float
+  is_active Boolean @default(true)
+  created_at DateTime @default(now())
+}
+model staff{
+  id String  @id @default(uuid())
+  email String @unique
+  password_hash String
+  role staff_role @default(staff)
+  is_active Boolean @default(true)
+  created_at DateTime @default(now())
+}
+model order{
+  id String @id @default(uuid())
+  order_number String @unique
+  customer_name String
+  customer_phone String
+  customer_city String
+  customer_street_address String
+  delivery_area_id Int
+  delivery_fee_usd Float
+  subtotal_usd Float
+  total_usd Float
+  status order_status @default(new)
+  payment_status payment_status @default(unpaid)
+  created_at DateTime @default(now())
+}
+model orderItem{
+  id Int @id @default(autoincrement())
+  order_id String
+  product_id Int
+  product_name String
+  quantity Int
+  unit_price_usd Float
+  created_at DateTime @default(now())
+}
+model orderStatusHistory{
+  id Int @id @default(autoincrement())
+  order_id String
+  status order_status
+  changed_by_staff_id String
+  changed_at DateTime 
+}
