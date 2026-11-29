@@ -1,0 +1,189 @@
+# Project rules: Al-Hasanein online store (v0)
+
+Read this file at the start of every session. These rules take priority over convenience.
+
+@AGENTS.md
+
+## What we are building
+An online store for Al-Hasanein, a silver and jewellery shop in Lebanon. The goal is fewer WhatsApp
+and Instagram conversations: customers find the price, stock, purity, delivery fee and order status
+on the site instead of asking. The target, measured after launch, is for those messages to drop by
+half within three months.
+
+- **Guests only.** Customers browse and order without an account. There are no customer accounts.
+- **Arabic only, right to left.** Names and descriptions are stored once, in Arabic (`name_ar`, `description_ar`).
+- **USD only.** There is no exchange-rate table.
+- **Cash on delivery only.** There is no payment provider. Staff mark an order Paid when the driver hands over the money.
+- **Staff run the admin side** with two roles: Owner and Staff.
+
+We are building **v0**. Do not build v1 or v2 features unless asked (see "Not in v0" below).
+
+Source of truth files:
+- `Al-Hasanein Store Requirements.docx`: functional (FR-xxx) and non-functional (NFR-xxx) requirements, by stage.
+- `al-hasanein-api-v0.openapi.yaml`: the API contract. Update it in the same change as any endpoint change.
+- `src/prisma/schema.prisma`: the data model.
+
+Cite the FR/NFR id in code comments, tests and commit messages when a rule comes from one (for example `// FR-091`).
+
+## Stack (fixed, do not swap)
+- Next.js 16 (App Router) with route handlers under `src/app/api/**/route.ts`. This Next.js version has
+  breaking changes: read `node_modules/next/dist/docs/` before using an API you are unsure of. Dynamic
+  route params are async: `context: { params: Promise<{ id: string }> }`, then `await context.params`.
+- React 19, Tailwind CSS 4, TypeScript (strict, no `any`).
+- PostgreSQL with **Prisma 7**:
+  - config in `prisma7.config.ts` (schema `src/prisma/schema.prisma`, migrations `src/prisma/migrations`, seed `src/prisma/seed.ts`)
+  - driver adapter `@prisma/adapter-pg`
+  - generated client in `src/generated/prisma` (gitignored; import from `@/generated/prisma/client`)
+  - one shared client in `src/lib/db.ts`
+- Path alias `@/*` -> `./src/*`.
+- Developer machine: Windows / PowerShell.
+
+After any change to `schema.prisma`, create a migration (`npx prisma migrate dev --name <what>`) and run
+`npx prisma generate`. Never edit a migration that has already been applied; add a new one.
+
+## Database safety
+- `.env` `DATABASE_URL` currently points at a **Railway** database, not a local one. Before any
+  `migrate dev`, `migrate reset`, `db push` or seed, check which database it targets.
+- The seed (`src/prisma/seed.ts`) **deletes all rows** before inserting demo data. Never run it against
+  a database holding real orders.
+- Never reset, drop or truncate a database with real data. When a command wants to reset, stop and ask.
+
+## Code layout
+- `src/app/(store)/...`: storefront pages (Arabic, RTL)
+- `src/app/admin/...`: admin pages
+- `src/app/api/**/route.ts`: route handlers that match the OpenAPI paths (the `/api` prefix is the server base URL)
+- `src/services/*`: business logic and role checks (orders, products, categories, delivery areas, staff, auth)
+- `src/domain/*`: pure functions with no I/O (order totals, allowed status transitions, stock checks,
+  order number format), so they are easy to unit test
+- `src/lib/*`: shared helpers (`db.ts`, auth/session, rate limit, error responses, Zod schemas)
+- `tests/*`: unit and integration tests
+
+Direction of calls: route handler -> service -> Prisma. Route handlers parse input, authenticate, call one
+service function and map the result to HTTP. No business rules in route handlers or in React components.
+
+## API conventions (from the OpenAPI file)
+- JSON field names are `snake_case`, the same as the database columns.
+- Validate every body, query and path parameter with Zod.
+- Error body: `{ "code": "STRING_CODE", "message": "..." }`. Validation errors add
+  `errors: [{ field, product_id?, reason }]` saying which field or item failed (FR-051).
+- Status codes:
+  - 401: no valid session on an admin endpoint (NFR-012)
+  - 403: a Staff account calls an owner-only endpoint (NFR-N1)
+  - 404: not found
+  - 409: business conflict (stock too low, product unpublished, status change not allowed, category still has active products)
+  - 422: a field is missing or invalid; nothing was saved
+  - 429: rate limited
+- Customer-facing messages are in Arabic with no English fallback (NFR-N2). Codes stay in English.
+- Pagination: `page` (default 1) and `page_size` (default 24, max 50). The response is `{ items, total, page, page_size }` (FR-010, NFR-004).
+
+## Money and prices
+- Every amount is USD, stored as `Decimal(10,2)`, rounded half up to 2 decimals (NFR-020).
+  Never do money maths with JS `number`. Use `Prisma.Decimal` (or `decimal.js`).
+- **Never trust a price from the client** (NFR-021). The order API takes only `product_id` and `quantity`.
+  Prices and the delivery fee are read from the database at submission.
+- `total_usd = subtotal_usd + delivery_fee_usd`. The subtotal is the sum of `unit_price_usd x quantity`.
+- **Order snapshots are immutable** (FR-065, NFR-024): `orderItem.product_name` and `unit_price_usd`, and
+  `order.delivery_fee_usd`, are copied when the order is placed. Never recompute an order from current
+  prices. A new delivery fee applies only to orders placed after the change (FR-095).
+
+## Orders (the most important rules)
+- **Placing an order** (`POST /orders`) is one transaction (FR-051, FR-052, NFR-022):
+  1. Validate every field: name max 100, address max 300, phone, city, delivery area active, at least one item.
+  2. For each item, re-read the product: it must be `published`, and the quantity must be at most `stock_quantity`.
+  3. Decrement stock with a guarded update (`updateMany where { id, stock_quantity: { gte: qty } }` and check
+     `count === 1`), or lock the row. Two customers buying the same one-of-a-kind piece (stock 1) at the
+     same time must produce exactly one order (FR-029, NFR-022).
+  4. Create the order (status `new`, payment `unpaid`, unique `order_number`) with its items and the
+     first `orderStatusHistory` row (`new`, `changed_by_staff_id = null`).
+  5. On any failure, create nothing and report which field or item failed.
+- **Staff email** (FR-N1): after the order is saved, email the order number and total, in Arabic, to every
+  active staff account within 1 minute. An email failure must **never** fail or roll back the order (NFR-009).
+- **Status changes** (FR-091). These are the only allowed transitions:
+  - `new -> confirmed -> out_for_delivery -> delivered`
+  - `new -> cancelled`, `confirmed -> cancelled`
+
+  Anything else returns 409. Every change writes an `orderStatusHistory` row with the staff id and time.
+  Keep the transition table in one pure function in `src/domain`.
+- **Cancelling restocks the items exactly once** (FR-063): do it in the same transaction as the status
+  change, and only when the order actually moves into `cancelled`.
+- **Payment status** (`unpaid | paid`) is separate from the order status (FR-092).
+- **Tracking** (`POST /orders/track`): needs the order number and the phone used on the order (FR-058).
+  A wrong number and a wrong phone return the **same** 404 (NFR-016). The response shows the status and the
+  history with times (FR-059) and never the address or other customer data.
+- No public endpoint returns a customer's phone or address (NFR-017).
+
+## Products and catalog
+- The storefront shows only `published` products (FR-005), in active categories, with the price and an
+  In stock / Out of stock label. Stock 0 disables Add to cart (FR-020).
+- Search `q` matches the name or the product code (FR-011).
+- Categories are one level only (FR-004). Deleting a category with active products returns 409 (FR-068).
+- New products start as `draft` (FR-067a). Publish and unpublish switch between `draft` and `published` (FR-067b).
+- Stock is a whole number >= 0. A unique piece has stock 1 (FR-070).
+- Specs are JSON rows `{ label, value, verified }`. The storefront returns only verified rows; the admin API returns all of them (FR-022).
+- Images (FR-069, NFR-015, NFR-005): JPG, PNG or WebP, up to 5 MB, **checked by file content (magic bytes),
+  not by extension**. The storefront copy is resized to 300 KB or less. Only one image per product is
+  `is_main`; setting it clears the others in the same transaction.
+- Every published product has its own page address that staff can paste into WhatsApp/Instagram (FR-N4).
+
+## Staff, auth and roles
+- Admin login with email + password (FR-066). Passwords are **bcrypt with cost >= 10** (NFR-012).
+- Every `/api/admin/*` endpoint checks the session first and returns 401 without one. An expired session
+  sends the user back to the login page.
+- Roles: `owner` and `staff`.
+  - Owner only: staff accounts (list, create, deactivate, reset password) (FR-N2, FR-N3).
+  - Staff and Owner: products, categories, delivery areas, orders.
+  - Check the role in the service layer, not only in the UI. Wrong role -> 403.
+- A deactivated account cannot log in, and its existing sessions stop working at once
+  (load the staff row on every request; do not trust the role from the token).
+- Rate limits (NFR-013): admin login is blocked for 15 minutes after 5 failed attempts from one IP;
+  order tracking allows 10 lookups per IP per hour. Both return 429.
+- Logs carry a correlation id per request and never contain passwords, tokens, customer phones or
+  addresses (NFR-033). No secrets in source control (NFR-011).
+
+## Frontend
+- Arabic, `dir="rtl"`, `lang="ar"` on the root layout. No English text visible to customers (NFR-N2).
+- Mobile first: no clipped content and no horizontal scroll from 320 px to 1440 px (NFR-026). Touch targets >= 44 px.
+- WCAG 2.1 AA on the product page, cart and checkout (NFR-027). Never show price, stock, purity or status
+  by colour alone (NFR-029).
+- Every storefront page links to the catalog and the cart (FR-003). Checkout links to the privacy, delivery
+  and returns pages (FR-008). There is a FAQ page (FR-085) and a 404 page with a link to the catalog and no
+  technical details (FR-009).
+- Show the store phone, WhatsApp, Instagram and support hours only where the owner has supplied them (FR-007).
+- The cart lives on the client. The server re-checks everything at submission.
+- If order submission gets no answer within 10 seconds, show an error with a Retry button and never a
+  confirmation (NFR-010).
+- Performance: product images 300 KB or less, product page 2 MB or less on first load (NFR-005), and
+  catalog API reads under 800 ms p95 (NFR-002). Keep the indexes in `schema.prisma` in mind when writing queries.
+
+## Testing (NFR-034)
+Automated tests are required for:
+- pricing (subtotal, delivery fee, total, rounding, snapshots)
+- the stock race (two concurrent orders for a stock-1 product -> exactly one succeeds)
+- order status transitions (every allowed and every refused change, restock exactly once on cancel)
+- staff roles (Staff gets 403 on owner-only endpoints)
+- admin authentication (401 without a session, deactivated account blocked, login rate limit)
+
+Integration tests call the route handlers directly against a **local or test** Postgres, never against
+Railway. Tests create their own uniquely named data and clean it up.
+
+Before finishing a task, run `npx tsc --noEmit` and `npm run lint` (and the tests once a test runner exists).
+
+## Not in v0 (do not build unless asked)
+- **v1:** catalog filters and sorting, variants/sizes, a cart that survives a refresh, duplicate-submit
+  protection, pickup, Whish transfer, customer emails and notifications, customer cancellation,
+  edit-conflict protection, audit trail.
+- **v2:** weight-based silver pricing, certificates/hallmarks, engraving, made-to-order, banners and offers,
+  dashboard, returns/refunds.
+- **Not planned:** live silver rate, card payments, tax invoices, promotional messaging, customer accounts.
+
+## Workflow
+- Work on a branch, not `main`. Commit only when asked.
+- An endpoint change updates the OpenAPI file in the same change. A schema change comes with a migration.
+- Definition of done: code + Zod validation + role check in the service + tests + OpenAPI updated +
+  Arabic RTL UI that works at 320 px (if it has UI).
+
+## Open decisions (ask before assuming)
+- Email provider for the staff order email (FR-N1).
+- Image storage (local disk, S3-compatible, other) and the image resize library.
+- Session storage for admin tokens (a sessions table or a signed token) and where rate-limit counters live.
+- Store settings (name, phone, WhatsApp, Instagram, support hours, FAQ text): config file or database table.
