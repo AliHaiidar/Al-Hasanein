@@ -1,15 +1,16 @@
 openapi: 3.0.3
 info:
   title: Al-Hasanein Store API
-  version: 0.1.1
+  version: 0.2.0
   description: |
     v0 API for the Al-Hasanein online store (Arabic only, USD, cash on delivery).
     Guests browse and order without an account. Staff and the Owner use the admin endpoints.
 
     Rules that apply everywhere:
     - All amounts are USD with 2 decimals. Prices sent by the client are never trusted (NFR-021).
-    - Admin endpoints return 401 without a valid session and 403 when a Staff account calls an
-      owner-only endpoint (NFR-012, NFR-N1).
+    - Admin endpoints need the `admin_session` cookie set by POST /admin/auth/login (httpOnly,
+      SameSite=Strict, 12 hours). They return 401 without a valid session and 403 when a Staff
+      account calls an owner-only endpoint (NFR-012, NFR-N1).
     - Admin login is blocked for 15 minutes after 5 failed attempts per IP; order lookups are
       limited to 10 per IP per hour (NFR-013). Both return 429.
 servers:
@@ -181,7 +182,11 @@ paths:
     post:
       tags: [Admin auth]
       summary: Log in as staff or owner
-      description: FR-066. Blocked for 15 minutes after 5 failed attempts from one IP (NFR-013).
+      description: |
+        FR-066. Sets the `admin_session` cookie (httpOnly, Secure in production, SameSite=Strict,
+        expires after 12 hours). The token is never in the response body.
+        An unknown email, a wrong password and a deactivated account (FR-N2) all return the same
+        401 INVALID_CREDENTIALS. Blocked for 15 minutes after 5 failed attempts from one IP (NFR-013).
       operationId: adminLogin
       requestBody:
         required: true
@@ -191,22 +196,31 @@ paths:
               type: object
               required: [email, password]
               properties:
-                email: { type: string, format: email }
-                password: { type: string, format: password }
+                email: { type: string, format: email, maxLength: 150 }
+                password: { type: string, format: password, maxLength: 200 }
       responses:
         '200':
           description: Logged in
+          headers:
+            Set-Cookie:
+              description: '`admin_session=<token>; Path=/; HttpOnly; SameSite=Strict; Expires=...` (plus `Secure` in production)'
+              schema: { type: string }
           content:
             application/json:
               schema:
                 type: object
-                required: [token, staff]
+                required: [staff]
                 properties:
-                  token: { type: string, description: Session token for the Authorization header }
                   staff:
                     $ref: '#/components/schemas/Staff'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          description: Wrong email or password, or the account is deactivated (code INVALID_CREDENTIALS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
@@ -216,10 +230,15 @@ paths:
       summary: Log out
       operationId: adminLogout
       security:
-        - bearerAuth: []
+        - cookieAuth: []
+      description: Deletes the session, so the cookie stops working at once, and clears the cookie.
       responses:
         '204':
           description: Logged out
+          headers:
+            Set-Cookie:
+              description: Clears `admin_session` (Max-Age=0)
+              schema: { type: string }
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -230,7 +249,7 @@ paths:
       description: FR-N2, FR-N3.
       operationId: listStaff
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       responses:
         '200':
           description: Staff accounts
@@ -247,9 +266,13 @@ paths:
     post:
       tags: [Admin staff]
       summary: Create a staff account (Owner only)
+      description: |
+        FR-N2. The email is saved trimmed and lower-case (login is not case-sensitive). An owner may
+        create other owners. An email that is already used returns 422 with
+        `{ field: email, reason: TAKEN }`.
       operationId: createStaff
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -259,7 +282,11 @@ paths:
               required: [email, password]
               properties:
                 email: { type: string, format: email, maxLength: 150 }
-                password: { type: string, format: password, minLength: 8 }
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  description: 8 characters minimum, at most 72 bytes (bcrypt limit; an Arabic letter is 2 bytes)
                 role:
                   $ref: '#/components/schemas/StaffRole'
       responses:
@@ -280,18 +307,21 @@ paths:
     patch:
       tags: [Admin staff]
       summary: Deactivate or reactivate a staff account (Owner only)
-      description: A deactivated account can no longer log in (FR-N2).
+      description: |
+        A deactivated account can no longer log in, and all its sessions end at once (FR-N2).
+        An owner cannot deactivate their own account (409 CANNOT_DEACTIVATE_SELF).
       operationId: updateStaff
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/StaffIdPath'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [is_active]
               properties:
                 is_active: { type: boolean }
       responses:
@@ -307,16 +337,27 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: An owner tried to deactivate their own account (code CANNOT_DEACTIVATE_SELF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
 
   /admin/staff/{id}/reset-password:
     post:
       tags: [Admin staff]
       summary: Reset a staff password (Owner only)
+      description: |
+        FR-N2. All sessions of that account end, so it must log in again with the new password.
+        When owners reset their own password, the session they are using is kept.
       operationId: resetStaffPassword
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/StaffIdPath'
       requestBody:
         required: true
         content:
@@ -325,7 +366,11 @@ paths:
               type: object
               required: [new_password]
               properties:
-                new_password: { type: string, format: password, minLength: 8 }
+                new_password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  description: 8 characters minimum, at most 72 bytes
       responses:
         '204':
           description: Password reset
@@ -335,6 +380,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
 
   /admin/categories:
     get:
@@ -342,7 +389,7 @@ paths:
       summary: List all categories, including inactive
       operationId: adminListCategories
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       responses:
         '200':
           description: Categories
@@ -360,7 +407,7 @@ paths:
       description: FR-068.
       operationId: adminCreateCategory
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -385,7 +432,7 @@ paths:
       summary: Rename or deactivate a category
       operationId: adminUpdateCategory
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       requestBody:
@@ -416,7 +463,7 @@ paths:
       description: Refused with 409 while the category still has active products (FR-068).
       operationId: adminDeleteCategory
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       responses:
@@ -439,7 +486,7 @@ paths:
       summary: List all products, including drafts
       operationId: adminListProducts
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: status
           in: query
@@ -481,7 +528,7 @@ paths:
       description: FR-067a. New products start as Draft.
       operationId: adminCreateProduct
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -506,7 +553,7 @@ paths:
       summary: Get one product, including unverified specs
       operationId: adminGetProduct
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       responses:
@@ -526,7 +573,7 @@ paths:
       description: FR-067a, FR-071. Specification rows are saved as sent.
       operationId: adminUpdateProduct
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       requestBody:
@@ -556,7 +603,7 @@ paths:
       description: FR-067b. Draft to Published.
       operationId: adminPublishProduct
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       responses:
@@ -578,7 +625,7 @@ paths:
       description: FR-067b. Published to Draft.
       operationId: adminUnpublishProduct
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       responses:
@@ -600,7 +647,7 @@ paths:
       description: FR-070. A whole number of 0 or more. A one-of-a-kind piece has stock 1.
       operationId: adminSetStock
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       requestBody:
@@ -635,7 +682,7 @@ paths:
         (NFR-015). Resized so the storefront copy is 300 KB or less (NFR-005).
       operationId: adminUploadImage
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       requestBody:
@@ -670,7 +717,7 @@ paths:
       description: FR-069. Setting is_main clears it on the product's other images.
       operationId: adminUpdateImage
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
         - name: image_id
@@ -702,7 +749,7 @@ paths:
       summary: Delete a product image
       operationId: adminDeleteImage
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
         - name: image_id
@@ -723,7 +770,7 @@ paths:
       summary: List all delivery areas, including inactive
       operationId: adminListDeliveryAreas
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       responses:
         '200':
           description: Delivery areas
@@ -741,7 +788,7 @@ paths:
       description: FR-095.
       operationId: adminCreateDeliveryArea
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       requestBody:
         required: true
         content:
@@ -767,7 +814,7 @@ paths:
       description: A new fee applies only to orders placed after the change (FR-095).
       operationId: adminUpdateDeliveryArea
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - $ref: '#/components/parameters/IdPath'
       requestBody:
@@ -799,7 +846,7 @@ paths:
       description: FR-089. Filter by status, or find an order by order number or customer phone.
       operationId: adminListOrders
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
         - name: status
           in: query
@@ -841,9 +888,9 @@ paths:
       description: FR-090.
       operationId: adminGetOrder
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/OrderIdPath'
       responses:
         '200':
           description: Order detail
@@ -866,9 +913,9 @@ paths:
         exactly once (FR-063). Any other change returns 409.
       operationId: adminChangeOrderStatus
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/OrderIdPath'
       requestBody:
         required: true
         content:
@@ -906,9 +953,9 @@ paths:
         hands over the money.
       operationId: adminSetPaymentStatus
       security:
-        - bearerAuth: []
+        - cookieAuth: []
       parameters:
-        - $ref: '#/components/parameters/IdPath'
+        - $ref: '#/components/parameters/OrderIdPath'
       requestBody:
         required: true
         content:
@@ -933,10 +980,11 @@ paths:
 
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      description: Token from POST /admin/auth/login
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: admin_session
+      description: Session cookie set by POST /admin/auth/login
 
   parameters:
     IdPath:
@@ -944,6 +992,17 @@ components:
       in: path
       required: true
       schema: { type: integer }
+    StaffIdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    OrderIdPath:
+      name: id
+      in: path
+      required: true
+      description: Order UUID. Used only in admin URLs; customers track by order number + phone (FR-058).
+      schema: { type: string, format: uuid }
 
   responses:
     Unauthorized:
@@ -965,7 +1024,11 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     TooManyRequests:
-      description: Rate limit reached.
+      description: Rate limit reached (code RATE_LIMITED).
+      headers:
+        Retry-After:
+          description: Seconds until the next attempt is allowed
+          schema: { type: integer }
       content:
         application/json:
           schema:
@@ -1232,7 +1295,7 @@ components:
       type: object
       required: [id, order_number, customer_name, total_usd, order_status, payment_status, created_at]
       properties:
-        id: { type: integer }
+        id: { type: string, format: uuid }
         order_number: { type: string }
         customer_name: { type: string }
         phone: { type: string }
@@ -1249,7 +1312,8 @@ components:
         - type: object
           properties:
             changed_by_staff_id:
-              type: integer
+              type: string
+              format: uuid
               nullable: true
               description: Null for the first New row
 
@@ -1277,7 +1341,7 @@ components:
       type: object
       required: [id, email, role, is_active]
       properties:
-        id: { type: integer }
+        id: { type: string, format: uuid }
         email: { type: string, format: email }
         role:
           $ref: '#/components/schemas/StaffRole'

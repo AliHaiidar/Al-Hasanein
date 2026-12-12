@@ -1,3 +1,4 @@
+import { requirePermission, type StaffContext } from "@/lib/auth";
 import { AppError, notFound } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 import { isForeignKeyViolation } from "@/lib/prismaErrors";
@@ -9,8 +10,8 @@ import type {
 } from "@/repositories/categoryRepository";
 import { withTransaction } from "@/repositories/transaction";
 
-// Staff and the Owner may both manage categories (FR-N3), so there is no role check here.
-// The route handler rejects calls without a valid admin session (401, NFR-012).
+// Admin functions take the signed-in staff member and check "categories.manage"
+// (src/domain/permissions.ts). The route handler has already checked the session (401).
 
 const CATEGORY_NOT_FOUND = "التصنيف غير موجود";
 const CATEGORY_HAS_PRODUCTS = "لا يمكن حذف تصنيف ما زالت فيه منتجات";
@@ -21,19 +22,26 @@ export function listActiveCategories(): Promise<CategoryRow[]> {
 }
 
 /** Admin: every category, including inactive ones. */
-export function listAllCategories(): Promise<CategoryRow[]> {
+export function listAllCategories(staff: StaffContext): Promise<CategoryRow[]> {
+  requirePermission(staff, "categories.manage");
   return categoryRepository.listAll();
 }
 
 /** FR-068. */
-export async function createCategory(data: CategoryCreateData): Promise<CategoryRow> {
+export async function createCategory(staff: StaffContext, data: CategoryCreateData): Promise<CategoryRow> {
+  requirePermission(staff, "categories.manage");
   const category = await categoryRepository.create(data);
   logger.info("category created", { event: "category.created", category_id: category.id });
   return category;
 }
 
 /** Rename and/or (de)activate a category (FR-068). */
-export async function updateCategory(id: number, data: CategoryUpdateData): Promise<CategoryRow> {
+export async function updateCategory(
+  staff: StaffContext,
+  id: number,
+  data: CategoryUpdateData,
+): Promise<CategoryRow> {
+  requirePermission(staff, "categories.manage");
   const category = await categoryRepository.update(id, data);
   if (!category) throw notFound(CATEGORY_NOT_FOUND);
   logger.info("category updated", {
@@ -50,7 +58,8 @@ export async function updateCategory(id: number, data: CategoryUpdateData): Prom
  * foreign key on product.category_id would block the delete anyway. The count and the
  * delete run in one transaction; a product added in between is caught by the foreign key.
  */
-export async function deleteCategory(id: number): Promise<void> {
+export async function deleteCategory(staff: StaffContext, id: number): Promise<void> {
+  requirePermission(staff, "categories.manage");
   try {
     await withTransaction(async (tx) => {
       const category = await categoryRepository.findById(id, tx);

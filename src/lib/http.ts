@@ -14,7 +14,7 @@ export function errorResponse(err: unknown): NextResponse {
     const body = err.errors
       ? { code: err.code, message: err.message, errors: err.errors }
       : { code: err.code, message: err.message };
-    return NextResponse.json(body, { status: err.status });
+    return NextResponse.json(body, { status: err.status, headers: err.headers });
   }
   return NextResponse.json(
     { code: "INTERNAL_ERROR", message: SERVER_ERROR_MESSAGE },
@@ -54,6 +54,14 @@ export function parseId(raw: string): number {
   return id;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** UUID path ids (staff, orders); anything else cannot exist, so it is a 404. */
+export function parseUuid(raw: string): string {
+  if (!UUID.test(raw)) throw new AppError(404, "NOT_FOUND", "غير موجود");
+  return raw.toLowerCase();
+}
+
 function toFieldErrors(issue: z.core.$ZodIssue, data: unknown): FieldError[] {
   const field = issue.path.join(".") || "body";
   switch (issue.code) {
@@ -62,9 +70,17 @@ function toFieldErrors(issue: z.core.$ZodIssue, data: unknown): FieldError[] {
     case "invalid_type":
       return [{ field, reason: valueAt(data, issue.path) === undefined ? "REQUIRED" : "INVALID_TYPE" }];
     case "too_small":
-      return [{ field, reason: issue.origin === "string" && issue.minimum === 1 ? "REQUIRED" : "TOO_SMALL" }];
+      if (issue.origin !== "string") return [{ field, reason: "TOO_SMALL" }];
+      return [{ field, reason: issue.minimum === 1 ? "REQUIRED" : "TOO_SHORT" }];
     case "too_big":
       return [{ field, reason: issue.origin === "string" ? "TOO_LONG" : "TOO_BIG" }];
+    case "invalid_format":
+      return [{ field, reason: "INVALID_FORMAT" }];
+    case "invalid_value":
+      return [{ field, reason: "INVALID_VALUE" }];
+    case "custom":
+      // A `.refine(..., { params: { reason: "TOO_LONG" } })` can name its own reason.
+      return [{ field, reason: typeof issue.params?.reason === "string" ? issue.params.reason : "INVALID" }];
     default:
       return [{ field, reason: "INVALID" }];
   }

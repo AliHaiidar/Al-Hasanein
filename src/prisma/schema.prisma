@@ -96,6 +96,7 @@ model staff {
   is_active            Boolean              @default(true)
   created_at           DateTime             @default(now())
   orderStatusHistories orderStatusHistory[]
+  sessions             session[]
 }
 
 model order {
@@ -154,4 +155,24 @@ model materials {
   created_at DateTime @default(now())
 
   products product[]
+}
+
+// Admin login session (FR-066). The cookie holds a random token; only its SHA-256 hash is stored.
+// Deleting the row (logout, deactivation, password reset) ends the session at once.
+model session {
+  id         String   @id @default(uuid())
+  token_hash String   @unique @db.Char(64)
+  staff_id   String
+  created_at DateTime @default(now())
+  expires_at DateTime
+  staff      staff    @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+
+  @@index([staff_id])
+}
+
+// Rate-limit counters (NFR-013), one row per key such as "login:<ip>". Not customer data.
+model rateLimit {
+  key      String   @id @db.VarChar(200)
+  count    Int
+  reset_at DateTime
 }

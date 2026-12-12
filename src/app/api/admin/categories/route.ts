@@ -12,15 +12,15 @@ const createBodySchema = z.strictObject({
 
 /** GET /api/admin/categories: every category, including inactive. */
 export const GET = withRequest(async (request) => {
-  await requireStaff(request);
-  const categories = await listAllCategories();
+  const staff = await requireStaff(request);
+  const categories = await listAllCategories(staff);
   return NextResponse.json(categories);
 });
 
 /** POST /api/admin/categories: create a category (FR-068). */
 export const POST = withRequest(async (request) => {
-  await requireStaff(request);
+  const staff = await requireStaff(request);
   const input = parseWith(createBodySchema, await readJson(request));
-  const category = await createCategory(input);
+  const category = await createCategory(staff, input);
   return NextResponse.json(category, { status: 201 });
 });

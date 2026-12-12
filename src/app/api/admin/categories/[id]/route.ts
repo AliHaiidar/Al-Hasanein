@@ -20,17 +20,17 @@ const updateBodySchema = z
 
 /** PATCH /api/admin/categories/{id}: rename or (de)activate (FR-068). */
 export const PATCH = withRequest(async (request, context: Context) => {
-  await requireStaff(request);
+  const staff = await requireStaff(request);
   const id = parseId((await context.params).id);
   const input = parseWith(updateBodySchema, await readJson(request));
-  const category = await updateCategory(id, input);
+  const category = await updateCategory(staff, id, input);
   return NextResponse.json(category);
 });
 
 /** DELETE /api/admin/categories/{id}: 409 while the category still has products (FR-068). */
 export const DELETE = withRequest(async (request, context: Context) => {
-  await requireStaff(request);
+  const staff = await requireStaff(request);
   const id = parseId((await context.params).id);
-  await deleteCategory(id);
+  await deleteCategory(staff, id);
   return new NextResponse(null, { status: 204 });
 });

@@ -15,6 +15,8 @@ export class AppError extends Error {
     public readonly code: string,
     message: string,
     public readonly errors?: FieldError[],
+    /** Extra response headers, for example `Retry-After` on a 429. */
+    public readonly headers?: Record<string, string>,
   ) {
     super(message);
     this.name = "AppError";

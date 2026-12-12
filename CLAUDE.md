@@ -124,6 +124,7 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
 - **Cancelling restocks the items exactly once** (FR-063): do it in the same transaction as the status
   change, and only when the order actually moves into `cancelled`.
 - **Payment status** (`unpaid | paid`) is separate from the order status (FR-092).
+- **Order id is a UUID** and appears only in admin URLs. Customers never track by id or by a link alone.
 - **Tracking** (`POST /orders/track`): needs the order number and the phone used on the order (FR-058).
   A wrong number and a wrong phone return the **same** 404 (NFR-016). The response shows the status and the
   history with times (FR-059) and never the address or other customer data.
@@ -143,17 +144,40 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
 - Every published product has its own page address that staff can paste into WhatsApp/Instagram (FR-N4).
 
 ## Staff, auth and roles
-- Admin login with email + password (FR-066). Passwords are **bcrypt with cost >= 10** (NFR-012).
+- Admin login with email + password (FR-066). Passwords are **bcrypt with cost >= 10** (NFR-012):
+  `bcryptjs`, cost 12, via `src/lib/passwords.ts`. Emails are stored and compared trimmed + lower-case (`src/domain/email.ts`).
+- Sessions live in the database (`session` table): login creates a random 256-bit token, stores only its SHA-256
+  hash, and sets it in the httpOnly cookie `admin_session` (Secure in production, SameSite=Strict, 12 hours, fixed).
+  Never put the token in a response body or in JavaScript-readable storage. Logout deletes the row.
+  Deactivating a staff member or resetting their password must delete all their sessions.
+- `requireStaff(request)` (`src/lib/auth.ts`) loads the session and staff row on every request and returns the
+  `StaffContext`; the route passes it to the service.
+- Login failures (unknown email, wrong password, deactivated account) all return the same `401 INVALID_CREDENTIALS`
+  with similar timing (`verifyPasswordOrDummy`).
+- The first Owner is created with `npm run create-owner` (`OWNER_EMAIL`, `OWNER_PASSWORD` env vars); it refuses if an
+  owner exists and never deletes anything.
 - Every `/api/admin/*` endpoint checks the session first and returns 401 without one. An expired session
   sends the user back to the login page.
-- Roles: `owner` and `staff`.
+- Roles: `owner` and `staff`. Follow the documents exactly (FR-N3, FR-095):
   - Owner only: staff accounts (list, create, deactivate, reset password) (FR-N2, FR-N3).
   - Staff and Owner: products, categories, delivery areas, orders.
-  - Check the role in the service layer, not only in the UI. Wrong role -> 403.
+- **Authorization = one permission table**, `src/domain/permissions.ts` (`"staff.manage"`, `"categories.manage"`, ...).
+  Every admin service function takes `staff: StaffContext` first and calls `requirePermission(staff, "<action>")`
+  before anything else. Never check `role` anywhere else. Wrong role -> 403 `FORBIDDEN` (NFR-N1). A new admin
+  action means a new entry in the table.
+- Owner accounts: an owner may create other owners (`role` in createStaff). An owner cannot deactivate their own
+  account (`409 CANNOT_DEACTIVATE_SELF`), so at least one active owner always remains.
+- Staff accounts (`src/services/staffService.ts`): passwords 8 characters to 72 bytes (`src/domain/staffRules.ts`,
+  also used by `create-owner`); a taken email is `422` with `{ field: "email", reason: "TAKEN" }`; deactivating ends
+  all the account's sessions; a password reset ends all its sessions, except the current one when owners reset
+  their own password.
 - A deactivated account cannot log in, and its existing sessions stop working at once
   (load the staff row on every request; do not trust the role from the token).
 - Rate limits (NFR-013): admin login is blocked for 15 minutes after 5 failed attempts from one IP;
-  order tracking allows 10 lookups per IP per hour. Both return 429.
+  order tracking allows 10 lookups per IP per hour. Both return 429 `RATE_LIMITED` with `Retry-After`.
+  Counters live in the `rateLimit` table (`src/lib/rateLimit.ts`, rules in `RULES`). The client IP comes from
+  `src/lib/clientIp.ts`: the `X-Forwarded-For` entry `TRUSTED_PROXY_HOPS` places from the end (default 1;
+  measure Railway's value before production).
 - Logs carry a correlation id per request and never contain passwords, tokens, customer phones or
   addresses (NFR-033). No secrets in source control (NFR-011).
 
@@ -202,5 +226,4 @@ Before finishing a task, run `npx tsc --noEmit` and `npm run lint` (and the test
 ## Open decisions (ask before assuming)
 - Email provider for the staff order email (FR-N1).
 - Image storage (local disk, S3-compatible, other) and the image resize library.
-- Session storage for admin tokens (a sessions table or a signed token) and where rate-limit counters live.
 - Store settings (name, phone, WhatsApp, Instagram, support hours, FAQ text): config file or database table.

@@ -1,9 +1,7 @@
 import { Prisma, type product_status } from "@/generated/prisma/client";
 import { prisma } from "@/lib/db";
 import { isRecordNotFound } from "@/lib/prismaErrors";
-
-/** The shared client or a transaction client, so services can run several calls atomically. */
-export type DbClient = typeof prisma | Prisma.TransactionClient;
+import type { DbClient } from "@/repositories/transaction";
 
 const categorySelect = {
   id: true,
