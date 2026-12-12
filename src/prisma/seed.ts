@@ -82,11 +82,13 @@ async function main() {
             create: [
               {
                 image_url: "https://placehold.co/800x800/png?text=SIL-NECK-001",
+                storage_key: "seed/sil-neck-001.png",
                 is_main: true,
                 sort_order: 0,
               },
               {
                 image_url: "https://placehold.co/800x800/png?text=Necklace+Detail",
+                storage_key: "seed/necklace-detail.png",
                 sort_order: 1,
               },
             ],
@@ -107,6 +109,7 @@ async function main() {
             create: [
               {
                 image_url: "https://placehold.co/800x800/png?text=SIL-RING-001",
+                storage_key: "seed/sil-ring-001.png",
                 is_main: true,
                 sort_order: 0,
               },
@@ -128,6 +131,7 @@ async function main() {
             create: [
               {
                 image_url: "https://placehold.co/800x800/png?text=GLD-BRAC-001",
+                storage_key: "seed/gld-brac-001.png",
                 is_main: true,
                 sort_order: 0,
               },
@@ -149,6 +153,7 @@ async function main() {
             create: [
               {
                 image_url: "https://placehold.co/800x800/png?text=SIL-EARR-001",
+                storage_key: "seed/sil-earr-001.png",
                 is_main: true,
                 sort_order: 0,
               },

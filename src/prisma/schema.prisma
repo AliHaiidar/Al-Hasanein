@@ -54,6 +54,8 @@ model product {
   stock_quantity Int            @default(0)
   status         product_status @default(draft)
   specs          Json?
+  /// Normalised name + code for Arabic search (FR-011); written by the app on every save.
+  search_text    String         @default("")
   created_at     DateTime       @default(now())
   updated_at     DateTime?      @updatedAt
   material_id    Int?
@@ -67,13 +69,15 @@ model product {
 }
 
 model productImage {
-  id         Int      @id @default(autoincrement())
-  product_id Int
-  image_url  String   @db.VarChar(255)
-  is_main    Boolean  @default(false)
-  sort_order Int      @default(0)
-  created_at DateTime @default(now())
-  Product    product  @relation(fields: [product_id], references: [id])
+  id          Int      @id @default(autoincrement())
+  product_id  Int
+  image_url   String   @db.VarChar(255)
+  /// Object key in the S3/R2 bucket, used to delete the file.
+  storage_key String   @db.VarChar(255)
+  is_main     Boolean  @default(false)
+  sort_order  Int      @default(0)
+  created_at  DateTime @default(now())
+  Product     product  @relation(fields: [product_id], references: [id])
 
   @@index([product_id])
 }

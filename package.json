@@ -10,11 +10,13 @@
     "create-owner": "tsx src/prisma/create-owner.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@prisma/client": "^7.10.1",
     "bcryptjs": "^3.0.3",
     "next": "16.4.2",
     "react": "19.3.0",
     "react-dom": "19.3.0",
+    "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {

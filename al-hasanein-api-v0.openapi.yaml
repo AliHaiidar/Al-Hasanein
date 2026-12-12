@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Al-Hasanein Store API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     v0 API for the Al-Hasanein online store (Arabic only, USD, cash on delivery).
     Guests browse and order without an account. Staff and the Owner use the admin endpoints.
@@ -48,8 +48,9 @@ paths:
       tags: [Storefront]
       summary: List published products
       description: |
-        Only Published products (FR-005). 24 per page with the total count (FR-010).
-        `q` matches name or product code (FR-011).
+        Only Published products in active categories (FR-005), newest first, 24 per page with the
+        total count (FR-010). `q` matches name or product code (FR-011), ignoring diacritics and
+        treating أ/إ/آ/ا, ة/ه and ى/ي as the same letter.
       operationId: listProducts
       parameters:
         - name: category_id
@@ -88,7 +89,8 @@ paths:
       summary: Get one published product
       description: |
         The product page and its direct address (FR-016, FR-N4). Only specification rows
-        marked verified are returned (FR-022).
+        marked verified are returned (FR-022). Draft products and products in an inactive
+        category are 404.
       operationId: getProduct
       parameters:
         - $ref: '#/components/parameters/IdPath'
@@ -484,6 +486,7 @@ paths:
     get:
       tags: [Admin products]
       summary: List all products, including drafts
+      description: Newest first. `q` works like the storefront search.
       operationId: adminListProducts
       security:
         - cookieAuth: []
@@ -570,7 +573,9 @@ paths:
     patch:
       tags: [Admin products]
       summary: Edit a product
-      description: FR-067a, FR-071. Specification rows are saved as sent.
+      description: |
+        FR-067a, FR-071. Specification rows are saved as sent. On a Published product, an edit
+        that breaks the publish rules (price 0, inactive category) is refused with 409; unpublish first.
       operationId: adminUpdateProduct
       security:
         - cookieAuth: []
@@ -595,12 +600,22 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '409':
+          description: |
+            The publish rules are not met (code PUBLISH_REQUIREMENTS). `errors` lists each one:
+            images MAIN_IMAGE_REQUIRED, category_id CATEGORY_INACTIVE, price_usd PRICE_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
 
   /admin/products/{id}/publish:
     post:
       tags: [Admin products]
       summary: Publish a product
-      description: FR-067b. Draft to Published.
+      description: |
+        FR-067b. Draft to Published. Needs a main image, an active category and a price above 0.
+        Publishing a published product changes nothing.
       operationId: adminPublishProduct
       security:
         - cookieAuth: []
@@ -617,6 +632,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            The publish rules are not met (code PUBLISH_REQUIREMENTS). `errors` lists each one:
+            images MAIN_IMAGE_REQUIRED, category_id CATEGORY_INACTIVE, price_usd PRICE_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
 
   /admin/products/{id}/unpublish:
     post:
@@ -679,7 +702,9 @@ paths:
       summary: Upload a product image
       description: |
         FR-069. JPG, PNG or WebP up to 5 MB, checked by file content and not by extension
-        (NFR-015). Resized so the storefront copy is 300 KB or less (NFR-005).
+        (NFR-015). Stored as one WebP of at most 1600 px and 300 KB (NFR-005), metadata removed.
+        The first image of a product becomes its main image. At most 10 images per product.
+        422 reasons on `file`: REQUIRED, TOO_LARGE, UNSUPPORTED_TYPE, UNREADABLE_IMAGE.
       operationId: adminUploadImage
       security:
         - cookieAuth: []
@@ -707,14 +732,28 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: The product already has 10 images (code IMAGE_LIMIT_REACHED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '503':
+          description: Image storage is not configured (code STORAGE_NOT_CONFIGURED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /admin/products/{id}/images/{image_id}:
     patch:
       tags: [Admin products]
       summary: Choose the main image or reorder
-      description: FR-069. Setting is_main clears it on the product's other images.
+      description: |
+        FR-069. `is_main: true` makes this the main image and clears it on the product's other
+        images (a main image is replaced by choosing another one, not unset).
       operationId: adminUpdateImage
       security:
         - cookieAuth: []
@@ -730,9 +769,10 @@ paths:
           application/json:
             schema:
               type: object
+              minProperties: 1
               properties:
-                is_main: { type: boolean }
-                sort_order: { type: integer }
+                is_main: { type: boolean, enum: [true] }
+                sort_order: { type: integer, minimum: 0, maximum: 1000 }
       responses:
         '200':
           description: Updated
@@ -744,9 +784,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
     delete:
       tags: [Admin products]
       summary: Delete a product image
+      description: |
+        If it was the main image, the next image by sort_order becomes main. If no image remains
+        and the product is Published, it goes back to Draft.
       operationId: adminDeleteImage
       security:
         - cookieAuth: []
@@ -1099,20 +1144,24 @@ components:
 
     ProductCard:
       type: object
-      required: [id, name_ar, price_usd, in_stock]
+      required: [id, name_ar, price_usd, in_stock, url_path]
       properties:
         id: { type: integer }
         name_ar: { type: string }
         price_usd: { type: number, multipleOf: 0.01, example: 45.00 }
         in_stock: { type: boolean, description: In stock or Out of stock label }
         main_image_url: { type: string, format: uri, nullable: true }
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
 
     SpecRow:
       type: object
       required: [label, value]
       properties:
-        label: { type: string, example: العيار }
-        value: { type: string, example: '925' }
+        label: { type: string, maxLength: 50, example: العيار }
+        value: { type: string, maxLength: 200, example: '925' }
 
     AdminSpecRow:
       allOf:
@@ -1136,7 +1185,7 @@ components:
 
     ProductPage:
       type: object
-      required: [id, category_id, name_ar, price_usd, in_stock, images, specs]
+      required: [id, category_id, name_ar, price_usd, in_stock, images, specs, url_path]
       properties:
         id: { type: integer }
         category_id: { type: integer }
@@ -1154,10 +1203,14 @@ components:
           description: Verified rows only
           items:
             $ref: '#/components/schemas/SpecRow'
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
 
     AdminProduct:
       type: object
-      required: [id, category_id, product_code, name_ar, price_usd, stock_qty, status, specs]
+      required: [id, category_id, product_code, name_ar, price_usd, stock_qty, status, specs, images, url_path]
       properties:
         id: { type: integer }
         category_id: { type: integer }
@@ -1176,6 +1229,10 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProductImage'
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time, nullable: true }
 
@@ -1183,27 +1240,39 @@ components:
       type: object
       required: [category_id, name_ar, product_code, price_usd]
       properties:
-        category_id: { type: integer }
-        name_ar: { type: string, maxLength: 200 }
-        product_code: { type: string, maxLength: 50 }
-        description_ar: { type: string }
-        price_usd: { type: number, minimum: 0, multipleOf: 0.01 }
-        stock_qty: { type: integer, minimum: 0, default: 0 }
+        category_id: { type: integer, description: Must exist (422 NOT_FOUND) }
+        name_ar: { type: string, minLength: 1, maxLength: 200 }
+        product_code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,50}$'
+          description: Letters, digits, - and _; saved upper-case. A code already used is 422 TAKEN.
+        description_ar: { type: string, maxLength: 5000, nullable: true }
+        price_usd: { type: number, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
+        stock_qty: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
         specs:
           type: array
+          maxItems: 30
+          description: Replaces the whole list when sent
           items:
             $ref: '#/components/schemas/AdminSpecRow'
 
     ProductUpdate:
       type: object
+      minProperties: 1
+      description: Any subset of the fields. Stock and status have their own endpoints.
       properties:
         category_id: { type: integer }
-        name_ar: { type: string, maxLength: 200 }
-        product_code: { type: string, maxLength: 50 }
-        description_ar: { type: string }
-        price_usd: { type: number, minimum: 0, multipleOf: 0.01 }
+        name_ar: { type: string, minLength: 1, maxLength: 200 }
+        product_code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,50}$'
+          description: Letters, digits, - and _; saved upper-case. A code already used is 422 TAKEN.
+        description_ar: { type: string, maxLength: 5000, nullable: true }
+        price_usd: { type: number, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
         specs:
           type: array
+          maxItems: 30
+          description: Replaces the whole list when sent
           items:
             $ref: '#/components/schemas/AdminSpecRow'
 

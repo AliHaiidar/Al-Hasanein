@@ -46,6 +46,37 @@ export function parseWith<T extends z.ZodType>(schema: T, data: unknown): z.infe
   throw validationError(result.error.issues.flatMap((issue) => toFieldErrors(issue, data)));
 }
 
+/** Validates the query string with a Zod schema (use `z.coerce` for numbers). */
+export function parseQuery<T extends z.ZodType>(request: Request, schema: T): z.infer<T> {
+  const params = Object.fromEntries(new URL(request.url).searchParams);
+  return parseWith(schema, params);
+}
+
+/**
+ * Reads one file field from a multipart/form-data body. Missing file, wrong content type,
+ * broken body or a file larger than `maxBytes` are 422 on that field. The declared body size is
+ * checked first, so an oversized upload is refused before it is read.
+ */
+export async function readFormFile(request: Request, field: string, maxBytes: number): Promise<Uint8Array> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("multipart/form-data")) {
+    throw validationError([{ field: "body", reason: "MULTIPART_REQUIRED" }]);
+  }
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > maxBytes + 64 * 1024) throw validationError([{ field, reason: "TOO_LARGE" }]);
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    throw validationError([{ field: "body", reason: "INVALID_MULTIPART" }]);
+  }
+  const file = form.get(field);
+  if (!(file instanceof File) || file.size === 0) throw validationError([{ field, reason: "REQUIRED" }]);
+  if (file.size > maxBytes) throw validationError([{ field, reason: "TOO_LARGE" }]);
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 /** Path ids are positive integers; anything else cannot exist, so it is a 404. */
 export function parseId(raw: string): number {
   if (!/^[1-9]\d{0,9}$/.test(raw)) throw new AppError(404, "NOT_FOUND", "غير موجود");

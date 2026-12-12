@@ -131,17 +131,31 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
 - No public endpoint returns a customer's phone or address (NFR-017).
 
 ## Products and catalog
-- The storefront shows only `published` products (FR-005), in active categories, with the price and an
-  In stock / Out of stock label. Stock 0 disables Add to cart (FR-020).
-- Search `q` matches the name or the product code (FR-011).
-- Categories are one level only (FR-004). Deleting a category with active products returns 409 (FR-068).
-- New products start as `draft` (FR-067a). Publish and unpublish switch between `draft` and `published` (FR-067b).
-- Stock is a whole number >= 0. A unique piece has stock 1 (FR-070).
-- Specs are JSON rows `{ label, value, verified }`. The storefront returns only verified rows; the admin API returns all of them (FR-022).
+- The storefront shows only `published` products in **active** categories (FR-005), newest first (sorting is v1),
+  with the price and an In stock / Out of stock label. Stock 0 disables Add to cart (FR-020). A hidden product's
+  page is 404.
+- Search `q` matches the name or the product code (FR-011) through `product.search_text`, built by
+  `src/domain/arabicSearch.ts` on every save: diacritics/tatweel removed, أ/إ/آ -> ا, ة -> ه, ى -> ي, punctuation -> space.
+  Always write `search_text` when `name_ar` or `product_code` changes.
+- Categories are one level only (FR-004). Deleting a category with any product returns 409 (FR-068).
+- New products start as `draft` (FR-067a). **Publish rules** (`publishProblems` in `src/domain/productRules.ts`):
+  a main image, an active category and a price above 0, else `409 PUBLISH_REQUIREMENTS` with an `errors` list.
+  An edit that would break these rules on a published product is refused the same way (unpublish first).
+- `product_code`: letters/digits/`-`/`_`, saved upper-case, editable; a duplicate is 422 `{ product_code, TAKEN }`.
+- Stock is a whole number >= 0. A unique piece has stock 1 (FR-070). JSON field `stock_qty` = column `stock_quantity`.
+- Material, weight, dimensions and purity are all spec rows `{ label, value, verified }` (no columns; `material_id`
+  and the `materials` table are kept unused for v1). The storefront returns only verified rows; admin gets all (FR-022).
+- Money travels in JSON as numbers with 2 decimals (owner decision); convert with `money()` in `productDto.ts`
+  and store with `Prisma.Decimal`, never do arithmetic on the numbers.
+- Product page address (FR-N4): responses include `url_path` = `/products/<id>-<arabic-name>`; only the id is used.
 - Images (FR-069, NFR-015, NFR-005): JPG, PNG or WebP, up to 5 MB, **checked by file content (magic bytes),
-  not by extension**. The storefront copy is resized to 300 KB or less. Only one image per product is
-  `is_main`; setting it clears the others in the same transaction.
-- Every published product has its own page address that staff can paste into WhatsApp/Instagram (FR-N4).
+  not by extension**. Stored in Cloudflare R2 (`src/lib/storage.ts`, `@aws-sdk/client-s3`) as ONE WebP, max 1600 px,
+  <= 300 KB, made by `sharp` (`src/lib/imageProcessing.ts`). Max 10 per product. The first image becomes main;
+  setting `is_main` clears the others; deleting the main image promotes the next by `sort_order`; deleting the
+  last image of a published product puts it back to Draft. Every image change locks the product row
+  (`productRepository.lockForUpdate`).
+- Env vars: `S3_ENDPOINT`, `S3_REGION` (optional, `auto`), `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
+  `S3_PUBLIC_URL`. Without them uploads return `503 STORAGE_NOT_CONFIGURED`.
 
 ## Staff, auth and roles
 - Admin login with email + password (FR-066). Passwords are **bcrypt with cost >= 10** (NFR-012):
@@ -225,5 +239,4 @@ Before finishing a task, run `npx tsc --noEmit` and `npm run lint` (and the test
 
 ## Open decisions (ask before assuming)
 - Email provider for the staff order email (FR-N1).
-- Image storage (local disk, S3-compatible, other) and the image resize library.
 - Store settings (name, phone, WhatsApp, Instagram, support hours, FAQ text): config file or database table.
