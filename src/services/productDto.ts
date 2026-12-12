@@ -1,14 +1,11 @@
 import type { Prisma, product_status } from "@/generated/prisma/client";
+import { money } from "@/domain/money";
 import { productUrlPath, storefrontSpecs, type SpecRow } from "@/domain/productRules";
 import type { AdminProductRow, ProductCardRow, ProductPageRow } from "@/repositories/productRepository";
 import type { ProductImageRow } from "@/repositories/productImageRepository";
 
 // Maps database rows to the OpenAPI shapes. Money travels as JSON numbers with 2 decimals
 // (owner decision); maths is always done on Decimal before this point.
-
-export function money(value: Prisma.Decimal): number {
-  return Number(value.toFixed(2));
-}
 
 /** Reads the stored specs JSON defensively; anything malformed is skipped. */
 export function parseSpecs(value: Prisma.JsonValue | null): SpecRow[] {

@@ -1,3 +1,4 @@
+import { MONEY_MAX } from "@/domain/money";
 import type { FieldError } from "@/lib/errors";
 
 /** FR-069: at most this many images per product. */
@@ -17,14 +18,9 @@ export const PRODUCT_LIMITS = {
   specRowsMax: 30,
   specLabelMax: 50,
   specValueMax: 200,
-  priceMax: 99_999_999.99,
+  priceMax: MONEY_MAX,
   stockMax: 1_000_000,
 } as const;
-
-/** Prices are USD with at most 2 decimals (NFR-020). */
-export function hasAtMostTwoDecimals(value: number): boolean {
-  return Number.isFinite(value) && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
-}
 
 /** Product codes: letters, digits, `-` and `_`, saved upper-case. */
 export const PRODUCT_CODE_PATTERN = /^[A-Za-z0-9_-]{1,50}$/;

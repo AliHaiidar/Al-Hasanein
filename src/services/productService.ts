@@ -1,4 +1,5 @@
 import { Prisma, type product_status } from "@/generated/prisma/client";
+import { toDecimal } from "@/domain/money";
 import { buildProductSearchText, normaliseSearchText } from "@/domain/arabicSearch";
 import { normaliseProductCode, publishProblems, type SpecRow } from "@/domain/productRules";
 import { requirePermission, type StaffContext } from "@/lib/auth";
@@ -220,11 +221,6 @@ async function saveWithUniqueCode<T>(save: () => Promise<T>): Promise<T> {
     }
     throw err;
   }
-}
-
-/** Prices arrive as JSON numbers with at most 2 decimals; stored exactly as Decimal(10,2). */
-function toDecimal(value: number): Prisma.Decimal {
-  return new Prisma.Decimal(value.toFixed(2));
 }
 
 function requireRow<T>(row: T | null): T {

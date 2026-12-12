@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Al-Hasanein Store API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     v0 API for the Al-Hasanein online store (Arabic only, USD, cash on delivery).
     Guests browse and order without an account. Staff and the Owner use the admin endpoints.
@@ -108,7 +108,7 @@ paths:
     get:
       tags: [Storefront]
       summary: List active delivery areas with fees
-      description: FR-045.
+      description: FR-045. Sorted by name.
       operationId: listDeliveryAreas
       responses:
         '200':
@@ -813,6 +813,7 @@ paths:
     get:
       tags: [Admin delivery areas]
       summary: List all delivery areas, including inactive
+      description: Sorted by name.
       operationId: adminListDeliveryAreas
       security:
         - cookieAuth: []
@@ -830,7 +831,9 @@ paths:
     post:
       tags: [Admin delivery areas]
       summary: Create a delivery area with its fee
-      description: FR-095.
+      description: |
+        FR-095. Names are unique: a name already used is 422 `{ field: name_ar, reason: TAKEN }`.
+        The fee must be above 0. Areas are never deleted, only deactivated.
       operationId: adminCreateDeliveryArea
       security:
         - cookieAuth: []
@@ -856,7 +859,10 @@ paths:
     patch:
       tags: [Admin delivery areas]
       summary: Change an area's name, fee, or active flag
-      description: A new fee applies only to orders placed after the change (FR-095).
+      description: |
+        A new fee applies only to orders placed after the change (FR-095); existing orders keep
+        the fee they were placed with. A name already used is 422 TAKEN. Deactivated areas
+        disappear from checkout.
       operationId: adminUpdateDeliveryArea
       security:
         - cookieAuth: []
@@ -868,9 +874,10 @@ paths:
           application/json:
             schema:
               type: object
+              minProperties: 1
               properties:
-                name_ar: { type: string, maxLength: 100 }
-                fee_usd: { type: number, minimum: 0, multipleOf: 0.01 }
+                name_ar: { type: string, minLength: 1, maxLength: 100 }
+                fee_usd: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
                 is_active: { type: boolean }
       responses:
         '200':
@@ -883,6 +890,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
 
   /admin/orders:
     get:
@@ -1290,8 +1299,8 @@ components:
       type: object
       required: [name_ar, fee_usd]
       properties:
-        name_ar: { type: string, maxLength: 100 }
-        fee_usd: { type: number, minimum: 0, multipleOf: 0.01 }
+        name_ar: { type: string, minLength: 1, maxLength: 100, description: Unique }
+        fee_usd: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
 
     OrderCreate:
       type: object

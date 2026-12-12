@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { PRODUCT_CODE_PATTERN, PRODUCT_LIMITS as L, hasAtMostTwoDecimals } from "@/domain/productRules";
+import { hasAtMostTwoDecimals } from "@/domain/money";
+import { PRODUCT_CODE_PATTERN, PRODUCT_LIMITS as L } from "@/domain/productRules";
 import { requireStaff } from "@/lib/auth";
 import { parseId, parseWith, readJson } from "@/lib/http";
 import { withRequest } from "@/lib/route";

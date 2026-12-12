@@ -102,6 +102,12 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
 - **Order snapshots are immutable** (FR-065, NFR-024): `orderItem.product_name` and `unit_price_usd`, and
   `order.delivery_fee_usd`, are copied when the order is placed. Never recompute an order from current
   prices. A new delivery fee applies only to orders placed after the change (FR-095).
+- Money helpers live in `src/domain/money.ts`: `hasAtMostTwoDecimals` (Zod refine), `toDecimal` (JSON number ->
+  Decimal for storage), `money` (Decimal -> JSON number), `MONEY_MAX` (Decimal(10,2) limit).
+
+## Delivery areas (FR-045, FR-095)
+- Staff and Owner manage them (`deliveryAreas.manage`). Never deleted, only deactivated; inactive areas are hidden
+  from checkout. Names are unique (`422 { name_ar, TAKEN }`), fees are above 0, lists are sorted by name.
 
 ## Orders (the most important rules)
 - **Placing an order** (`POST /orders`) is one transaction (FR-051, FR-052, NFR-022):

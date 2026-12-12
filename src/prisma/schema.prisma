@@ -84,7 +84,7 @@ model productImage {
 
 model deliveryAreas {
   id         Int      @id @default(autoincrement())
-  name_ar    String   @db.VarChar(100)
+  name_ar    String   @unique @db.VarChar(100)
   fee_usd    Decimal  @db.Decimal(10, 2)
   is_active  Boolean  @default(true)
   created_at DateTime @default(now())
