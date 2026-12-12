@@ -1,0 +1,80 @@
+import { NextResponse } from "next/server";
+import type { z } from "zod";
+import { AppError, type FieldError } from "@/lib/errors";
+
+const VALIDATION_MESSAGE = "بعض الحقول ناقصة أو غير صحيحة";
+const SERVER_ERROR_MESSAGE = "حدث خطأ، يرجى المحاولة مرة أخرى";
+
+/**
+ * Turns any thrown error into the OpenAPI error body. Unknown errors become a generic 500
+ * with no technical details. Logging is done by `withRequest` (src/lib/route.ts).
+ */
+export function errorResponse(err: unknown): NextResponse {
+  if (err instanceof AppError) {
+    const body = err.errors
+      ? { code: err.code, message: err.message, errors: err.errors }
+      : { code: err.code, message: err.message };
+    return NextResponse.json(body, { status: err.status });
+  }
+  return NextResponse.json(
+    { code: "INTERNAL_ERROR", message: SERVER_ERROR_MESSAGE },
+    { status: 500 },
+  );
+}
+
+export function validationError(errors: FieldError[]): AppError {
+  return new AppError(422, "VALIDATION_FAILED", VALIDATION_MESSAGE, errors);
+}
+
+/** Reads a JSON body. A missing JSON content type or broken JSON is a 422 on field `body`. */
+export async function readJson(request: Request): Promise<unknown> {
+  const contentType = request.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    throw validationError([{ field: "body", reason: "JSON_REQUIRED" }]);
+  }
+  try {
+    return await request.json();
+  } catch {
+    throw validationError([{ field: "body", reason: "INVALID_JSON" }]);
+  }
+}
+
+/** Validates `data` with a Zod schema; failures become 422 with one entry per field. */
+export function parseWith<T extends z.ZodType>(schema: T, data: unknown): z.infer<T> {
+  const result = schema.safeParse(data);
+  if (result.success) return result.data;
+  throw validationError(result.error.issues.flatMap((issue) => toFieldErrors(issue, data)));
+}
+
+/** Path ids are positive integers; anything else cannot exist, so it is a 404. */
+export function parseId(raw: string): number {
+  if (!/^[1-9]\d{0,9}$/.test(raw)) throw new AppError(404, "NOT_FOUND", "غير موجود");
+  const id = Number(raw);
+  if (id > 2_147_483_647) throw new AppError(404, "NOT_FOUND", "غير موجود");
+  return id;
+}
+
+function toFieldErrors(issue: z.core.$ZodIssue, data: unknown): FieldError[] {
+  const field = issue.path.join(".") || "body";
+  switch (issue.code) {
+    case "unrecognized_keys":
+      return issue.keys.map((key) => ({ field: key, reason: "UNKNOWN_FIELD" }));
+    case "invalid_type":
+      return [{ field, reason: valueAt(data, issue.path) === undefined ? "REQUIRED" : "INVALID_TYPE" }];
+    case "too_small":
+      return [{ field, reason: issue.origin === "string" && issue.minimum === 1 ? "REQUIRED" : "TOO_SMALL" }];
+    case "too_big":
+      return [{ field, reason: issue.origin === "string" ? "TOO_LONG" : "TOO_BIG" }];
+    default:
+      return [{ field, reason: "INVALID" }];
+  }
+}
+
+function valueAt(data: unknown, path: PropertyKey[]): unknown {
+  let current: unknown = data;
+  for (const key of path) {
+    if (current === null || typeof current !== "object") return undefined;
+    current = (current as Record<PropertyKey, unknown>)[key];
+  }
+  return current;
+}

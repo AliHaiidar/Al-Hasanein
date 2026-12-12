@@ -53,13 +53,30 @@ After any change to `schema.prisma`, create a migration (`npx prisma migrate dev
 - `src/app/admin/...`: admin pages
 - `src/app/api/**/route.ts`: route handlers that match the OpenAPI paths (the `/api` prefix is the server base URL)
 - `src/services/*`: business logic and role checks (orders, products, categories, delivery areas, staff, auth)
+- `src/repositories/*`: data access only (the only code that imports `@/lib/db`); no business rules.
+  Each function takes an optional `db: DbClient` so services can pass a transaction client.
 - `src/domain/*`: pure functions with no I/O (order totals, allowed status transitions, stock checks,
   order number format), so they are easy to unit test
-- `src/lib/*`: shared helpers (`db.ts`, auth/session, rate limit, error responses, Zod schemas)
+- `src/lib/*`: infrastructure and external services (`db.ts`, logger, auth/session, rate limit, email, HTTP/error helpers)
 - `tests/*`: unit and integration tests
 
-Direction of calls: route handler -> service -> Prisma. Route handlers parse input, authenticate, call one
+Direction of calls: route handler -> service -> repository -> Prisma. Route handlers parse input, authenticate, call one
 service function and map the result to HTTP. No business rules in route handlers or in React components.
+
+Every route handler is wrapped in `withRequest` (`src/lib/route.ts`): `export const GET = withRequest(async (request) => ...)`.
+It catches errors (no try/catch in handlers), adds the `x-request-id` header and writes the request log line.
+
+Zod schemas for a route's body and query live in that `route.ts` file as private (non-exported) constants.
+A `route.ts` may export only HTTP methods and route config, so never `export` a schema from it.
+
+## Logging (NFR-033)
+- Use `logger` from `src/lib/logger.ts`, never `console.*`. It writes one JSON line per event (Railway log search),
+  with `request_id` and `staff_id` added automatically.
+- Services log each change as `logger.info("...", { event: "<entity>.<action>", <entity>_id })`, for example
+  `category.created`. Log ids and statuses, not customer data.
+- Never log passwords, tokens, cookies, customer phones, addresses or emails. Keys matching those names are redacted
+  automatically, but do not rely on that: do not pass them in the first place. Never log a query string.
+- `LOG_LEVEL` env var (`debug | info | warn | error`, default `info`).
 
 ## API conventions (from the OpenAPI file)
 - JSON field names are `snake_case`, the same as the database columns.
