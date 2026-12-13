@@ -119,8 +119,21 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
   4. Create the order (status `new`, payment `unpaid`, unique `order_number`) with its items and the
      first `orderStatusHistory` row (`new`, `changed_by_staff_id = null`).
   5. On any failure, create nothing and report which field or item failed.
+  Code: `orderService.placeOrder`. Products are locked with `productRepository.lockForOrder` (id order, no
+  deadlocks) and then decremented with the guarded `decrementStock`. Lines for the same product are merged first;
+  limits are 20 products and 1 to 99 each (`src/domain/orderTotals.ts`). Field problems are 422
+  (`INVALID_PHONE`, `delivery_area_id NOT_AVAILABLE`, `TOO_MANY_ITEMS`, `TOO_BIG`); item problems are
+  `409 ITEMS_UNAVAILABLE` with `{ field: "items", product_id, reason }` (`NOT_AVAILABLE`, `OUT_OF_STOCK`,
+  `INSUFFICIENT_STOCK`).
+- **Order number** (`src/domain/orderNumber.ts`): `HS-` + 6 random characters without look-alikes; a collision
+  on the unique index retries the whole transaction (3 attempts).
+- **Phones** are stored in E.164 (`src/domain/phone.ts`, libphonenumber-js, Lebanon when no country code), so
+  checkout and tracking compare the same form.
 - **Staff email** (FR-N1): after the order is saved, email the order number and total, in Arabic, to every
   active staff account within 1 minute. An email failure must **never** fail or roll back the order (NFR-009).
+  It runs after the response (`runAfterResponse` in `src/lib/background.ts`, Next.js `after()`), with no retry.
+  Email goes through Resend's HTTPS API (`src/lib/email.ts`, never SMTP); env vars `RESEND_API_KEY`, `EMAIL_FROM`.
+  Without them nothing is sent and `email.not_configured` is logged. `NODE_ENV=test` never reaches the network.
 - **Status changes** (FR-091). These are the only allowed transitions:
   - `new -> confirmed -> out_for_delivery -> delivered`
   - `new -> cancelled`, `confirmed -> cancelled`
@@ -129,11 +142,17 @@ A `route.ts` may export only HTTP methods and route config, so never `export` a 
   Keep the transition table in one pure function in `src/domain`.
 - **Cancelling restocks the items exactly once** (FR-063): do it in the same transaction as the status
   change, and only when the order actually moves into `cancelled`.
-- **Payment status** (`unpaid | paid`) is separate from the order status (FR-092).
+- **Payment status** (`unpaid | paid`) is separate from the order status (FR-092). It can be set at any status
+  except Cancelled (`409 ORDER_CANCELLED`). A Paid order cannot be cancelled (`409 ORDER_PAID`). A refused
+  transition is `409 STATUS_CHANGE_NOT_ALLOWED`. Status and payment changes lock the order row (`lockById`).
 - **Order id is a UUID** and appears only in admin URLs. Customers never track by id or by a link alone.
 - **Tracking** (`POST /orders/track`): needs the order number and the phone used on the order (FR-058).
   A wrong number and a wrong phone return the **same** 404 (NFR-016). The response shows the status and the
   history with times (FR-059) and never the address or other customer data.
+  10 lookups per IP per hour, counted for every lookup (`consume(RULES.orderTracking)`). An unreadable phone is
+  the same 404. The confirmation's `tracking_url` is `/track?order_number=...` (never the phone).
+- **Admin search** `q` (FR-089): part of the order number (any case) OR part of the phone digits (leading zeros
+  dropped, at least 3 digits). Newest first.
 - No public endpoint returns a customer's phone or address (NFR-017).
 
 ## Products and catalog
@@ -244,5 +263,4 @@ Before finishing a task, run `npx tsc --noEmit` and `npm run lint` (and the test
   Arabic RTL UI that works at 320 px (if it has UI).
 
 ## Open decisions (ask before assuming)
-- Email provider for the staff order email (FR-N1).
 - Store settings (name, phone, WhatsApp, Instagram, support hours, FAQ text): config file or database table.

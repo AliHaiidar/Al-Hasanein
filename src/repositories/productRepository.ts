@@ -166,3 +166,44 @@ export async function lockForUpdate(id: number, tx: Prisma.TransactionClient): P
     FROM "product" WHERE "id" = ${id} FOR UPDATE`;
   return rows[0] ?? null;
 }
+
+export interface OrderableProduct {
+  id: number;
+  name_ar: string;
+  price_usd: Prisma.Decimal;
+  stock_quantity: number;
+  status: product_status;
+  category_active: boolean;
+}
+
+/**
+ * Locks the products of an order (FR-051, NFR-022) until the transaction ends, in id order so
+ * two orders sharing products cannot deadlock. Missing ids are simply absent from the result.
+ */
+export function lockForOrder(ids: number[], tx: Prisma.TransactionClient): Promise<OrderableProduct[]> {
+  if (ids.length === 0) return Promise.resolve([]);
+  return tx.$queryRaw<OrderableProduct[]>`
+    SELECT p."id", p."name_ar", p."price_usd", p."stock_quantity", p."status",
+           c."is_active" AS "category_active"
+    FROM "product" p JOIN "category" c ON c."id" = p."category_id"
+    WHERE p."id" IN (${Prisma.join(ids)})
+    ORDER BY p."id"
+    FOR UPDATE OF p`;
+}
+
+/**
+ * Takes `quantity` from stock only if enough is left (guarded update). Returns false when not,
+ * so a one-of-a-kind piece can never be sold twice (FR-029, NFR-022).
+ */
+export async function decrementStock(id: number, quantity: number, tx: Prisma.TransactionClient): Promise<boolean> {
+  const { count } = await tx.product.updateMany({
+    where: { id, stock_quantity: { gte: quantity } },
+    data: { stock_quantity: { decrement: quantity } },
+  });
+  return count === 1;
+}
+
+/** Puts stock back when an order is cancelled (FR-063). */
+export async function incrementStock(id: number, quantity: number, tx: Prisma.TransactionClient): Promise<void> {
+  await tx.product.updateMany({ where: { id }, data: { stock_quantity: { increment: quantity } } });
+}

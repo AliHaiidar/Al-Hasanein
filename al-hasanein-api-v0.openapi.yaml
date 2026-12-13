@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Al-Hasanein Store API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     v0 API for the Al-Hasanein online store (Arabic only, USD, cash on delivery).
     Guests browse and order without an account. Staff and the Owner use the admin endpoints.
@@ -129,7 +129,14 @@ paths:
         On any failure nothing is created. On success the order and its stock changes are saved
         together or not at all (FR-052, NFR-022), with status New and payment Unpaid (FR-053).
         Prices come from the database, never from the request. Every active staff account is
-        emailed within 1 minute (FR-N1).
+        emailed within 1 minute (FR-N1); an email failure never affects the order (NFR-009).
+
+        Lines for the same product are merged first. Then at most 20 products, 1 to 99 each.
+        Field problems are 422 (reasons include INVALID_PHONE, NOT_AVAILABLE on delivery_area_id
+        when the area is missing or inactive, TOO_MANY_ITEMS, TOO_BIG with product_id).
+        Item problems are 409 ITEMS_UNAVAILABLE with one entry per item:
+        `{ field: items, product_id, reason }`, reason NOT_AVAILABLE (missing, unpublished or in an
+        inactive category), OUT_OF_STOCK or INSUFFICIENT_STOCK.
       operationId: createOrder
       requestBody:
         required: true
@@ -145,7 +152,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OrderConfirmation'
         '409':
-          description: A quantity is more than the stock, or an item is no longer published
+          description: ITEMS_UNAVAILABLE. A quantity is more than the stock, or an item is no longer available
           content:
             application/json:
               schema:
@@ -160,7 +167,8 @@ paths:
       description: |
         Needs the order number together with the phone used on that order (FR-058). A wrong
         number or a wrong phone returns the same 404 (NFR-016). Uses POST so the phone number
-        never appears in a URL. Limited to 10 lookups per IP per hour (NFR-013).
+        never appears in a URL. An unreadable phone also returns that 404. Limited to 10 lookups
+        per IP per hour, counted for every lookup (NFR-013). Never returns the address or phone (NFR-017).
       operationId: trackOrder
       requestBody:
         required: true
@@ -177,6 +185,8 @@ paths:
                 $ref: '#/components/schemas/TrackResponse'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
         '429':
           $ref: '#/components/responses/TooManyRequests'
 
@@ -908,7 +918,9 @@ paths:
             $ref: '#/components/schemas/OrderStatus'
         - name: q
           in: query
-          description: Order number or customer phone
+          description: |
+            Part of the order number (any case) or part of the customer phone. Phone digits are
+            compared with the stored E.164 form, leading zeros dropped, at least 3 digits.
           schema: { type: string, maxLength: 50 }
         - name: page
           in: query
@@ -964,7 +976,8 @@ paths:
       description: |
         FR-091. Allowed: New to Confirmed to Out for delivery to Delivered, and New or Confirmed
         to Cancelled. The staff account and time are recorded. Cancelling restocks the items
-        exactly once (FR-063). Any other change returns 409.
+        exactly once (FR-063). Any other change returns 409 STATUS_CHANGE_NOT_ALLOWED.
+        A Paid order cannot be cancelled: 409 ORDER_PAID.
       operationId: adminChangeOrderStatus
       security:
         - cookieAuth: []
@@ -992,7 +1005,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: That status change is not allowed
+          description: STATUS_CHANGE_NOT_ALLOWED or ORDER_PAID
           content:
             application/json:
               schema:
@@ -1004,7 +1017,7 @@ paths:
       summary: Set the payment status
       description: |
         FR-092. Separate from the order status. Cash on delivery is marked Paid when the driver
-        hands over the money.
+        hands over the money. Allowed at any order status except Cancelled (409 ORDER_CANCELLED).
       operationId: adminSetPaymentStatus
       security:
         - cookieAuth: []
@@ -1031,6 +1044,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: ORDER_CANCELLED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   securitySchemes:
@@ -1307,30 +1326,39 @@ components:
       required: [customer_name, phone, city, street_address, delivery_area_id, items]
       properties:
         customer_name: { type: string, maxLength: 100 }
-        phone: { type: string, maxLength: 30, example: '+96171123456' }
+        phone:
+          type: string
+          maxLength: 30
+          example: '71 123 456'
+          description: Any country. Without a country code it is read as Lebanese. Stored as E.164.
         city: { type: string, maxLength: 100 }
         street_address: { type: string, maxLength: 300 }
         delivery_area_id: { type: integer }
         items:
           type: array
           minItems: 1
+          maxItems: 100
+          description: Lines for the same product are merged; then at most 20 products, 99 each.
           items:
             type: object
             required: [product_id, quantity]
             properties:
               product_id: { type: integer }
-              quantity: { type: integer, minimum: 1 }
+              quantity: { type: integer, minimum: 1, maximum: 99 }
 
     OrderConfirmation:
       type: object
       required: [order_number, total_usd, payment_method, tracking_url]
       properties:
-        order_number: { type: string, example: HS-000123 }
+        order_number: { type: string, example: HS-7K3P9Q }
         subtotal_usd: { type: number, multipleOf: 0.01 }
         delivery_fee_usd: { type: number, multipleOf: 0.01 }
         total_usd: { type: number, multipleOf: 0.01 }
         payment_method: { type: string, enum: [cash_on_delivery] }
-        tracking_url: { type: string, description: Link to track the order (FR-055) }
+        tracking_url:
+          type: string
+          example: /track?order_number=HS-7K3P9Q
+          description: Path of the tracking page with the number filled in, never the phone (FR-055)
 
     TrackRequest:
       type: object

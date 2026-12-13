@@ -50,3 +50,9 @@ export async function setPasswordHash(id: string, passwordHash: string, db: DbCl
   const { count } = await db.staff.updateMany({ where: { id }, data: { password_hash: passwordHash } });
   return count === 1;
 }
+
+/** FR-N1: emails of every active staff account (owners included). */
+export async function listActiveEmails(db: DbClient = prisma): Promise<string[]> {
+  const rows = await db.staff.findMany({ where: { is_active: true }, select: { email: true } });
+  return rows.map((row) => row.email);
+}
