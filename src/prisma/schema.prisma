@@ -1,0 +1,182 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum product_status {
+  draft
+  published
+}
+
+enum order_status {
+  new
+  confirmed
+  out_for_delivery
+  delivered
+  cancelled
+}
+
+enum payment_status {
+  unpaid
+  paid
+}
+
+enum staff_role {
+  owner
+  staff
+}
+
+model category {
+  id         Int      @id @default(autoincrement())
+  name_ar    String   @db.VarChar(100)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now())
+
+  Products product[]
+}
+
+model product {
+  id             Int            @id @default(autoincrement())
+  category_id    Int
+  name_ar        String         @db.VarChar(200)
+  product_code   String         @unique @db.VarChar(50)
+  description_ar String?
+  price_usd      Decimal        @db.Decimal(10, 2)
+  stock_quantity Int            @default(0)
+  status         product_status @default(draft)
+  specs          Json?
+  /// Normalised name + code for Arabic search (FR-011); written by the app on every save.
+  search_text    String         @default("")
+  created_at     DateTime       @default(now())
+  updated_at     DateTime?      @updatedAt
+  material_id    Int?
+  Material       materials?     @relation(fields: [material_id], references: [id])
+  productImages  productImage[]
+  orderItems     orderItem[]
+  Category       category       @relation(fields: [category_id], references: [id])
+
+  @@index([category_id])
+  @@index([status, category_id])
+}
+
+model productImage {
+  id          Int      @id @default(autoincrement())
+  product_id  Int
+  image_url   String   @db.VarChar(255)
+  /// Object key in the S3/R2 bucket, used to delete the file.
+  storage_key String   @db.VarChar(255)
+  is_main     Boolean  @default(false)
+  sort_order  Int      @default(0)
+  created_at  DateTime @default(now())
+  Product     product  @relation(fields: [product_id], references: [id])
+
+  @@index([product_id])
+}
+
+model deliveryAreas {
+  id         Int      @id @default(autoincrement())
+  name_ar    String   @unique @db.VarChar(100)
+  fee_usd    Decimal  @db.Decimal(10, 2)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now())
+
+  orders order[]
+}
+
+model staff {
+  id                   String               @id @default(uuid())
+  email                String               @unique @db.VarChar(150)
+  password_hash        String               @db.VarChar(255)
+  role                 staff_role           @default(staff)
+  is_active            Boolean              @default(true)
+  created_at           DateTime             @default(now())
+  orderStatusHistories orderStatusHistory[]
+  sessions             session[]
+}
+
+model order {
+  id                      String               @id @default(uuid())
+  order_number            String               @unique @db.VarChar(30)
+  customer_name           String               @db.VarChar(100)
+  customer_phone          String               @db.VarChar(30)
+  customer_city           String               @db.VarChar(100)
+  customer_street_address String               @db.VarChar(300)
+  delivery_area_id        Int
+  delivery_fee_usd        Decimal              @db.Decimal(10, 2)
+  subtotal_usd            Decimal              @db.Decimal(10, 2)
+  total_usd               Decimal              @db.Decimal(10, 2)
+  status                  order_status         @default(new)
+  payment_status          payment_status       @default(unpaid)
+  created_at              DateTime             @default(now())
+  OrderItems              orderItem[]
+  orderStatusHistories    orderStatusHistory[]
+  DeliveryArea            deliveryAreas        @relation(fields: [delivery_area_id], references: [id])
+
+  @@index([delivery_area_id])
+  @@index([created_at])
+}
+
+model orderItem {
+  id             Int      @id @default(autoincrement())
+  order_id       String
+  product_id     Int
+  product_name   String   @db.VarChar(200)
+  quantity       Int
+  unit_price_usd Decimal  @db.Decimal(10, 2)
+  created_at     DateTime @default(now())
+  order          order    @relation(fields: [order_id], references: [id])
+  product        product  @relation(fields: [product_id], references: [id])
+
+  @@index([order_id])
+  @@index([product_id])
+}
+
+model orderStatusHistory {
+  id                  Int          @id @default(autoincrement())
+  order_id            String
+  status              order_status
+  changed_by_staff_id String?
+  changed_at          DateTime     @default(now())
+  order               order        @relation(fields: [order_id], references: [id])
+  staff               staff?       @relation(fields: [changed_by_staff_id], references: [id])
+
+  @@index([order_id])
+}
+
+model materials {
+  id         Int      @id @default(autoincrement())
+  name_ar    String   @unique @db.VarChar(100)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now())
+
+  products product[]
+}
+
+// Admin login session (FR-066). The cookie holds a random token; only its SHA-256 hash is stored.
+// Deleting the row (logout, deactivation, password reset) ends the session at once.
+model session {
+  id         String   @id @default(uuid())
+  token_hash String   @unique @db.Char(64)
+  staff_id   String
+  created_at DateTime @default(now())
+  expires_at DateTime
+  staff      staff    @relation(fields: [staff_id], references: [id], onDelete: Cascade)
+
+  @@index([staff_id])
+}
+
+// Rate-limit counters (NFR-013), one row per key such as "login:<ip>". Not customer data.
+model rateLimit {
+  key      String   @id @db.VarChar(200)
+  count    Int
+  reset_at DateTime
+}
