@@ -1,0 +1,1455 @@
+openapi: 3.0.3
+info:
+  title: Al-Hasanein Store API
+  version: 0.5.0
+  description: |
+    v0 API for the Al-Hasanein online store (Arabic only, USD, cash on delivery).
+    Guests browse and order without an account. Staff and the Owner use the admin endpoints.
+
+    Rules that apply everywhere:
+    - All amounts are USD with 2 decimals. Prices sent by the client are never trusted (NFR-021).
+    - Admin endpoints need the `admin_session` cookie set by POST /admin/auth/login (httpOnly,
+      SameSite=Strict, 12 hours). They return 401 without a valid session and 403 when a Staff
+      account calls an owner-only endpoint (NFR-012, NFR-N1).
+    - Admin login is blocked for 15 minutes after 5 failed attempts per IP; order lookups are
+      limited to 10 per IP per hour (NFR-013). Both return 429.
+servers:
+  - url: http://localhost:3000/api
+    description: Local development
+tags:
+  - name: Storefront
+  - name: Orders
+  - name: Admin auth
+  - name: Admin staff
+  - name: Admin categories
+  - name: Admin products
+  - name: Admin delivery areas
+  - name: Admin orders
+
+paths:
+  /categories:
+    get:
+      tags: [Storefront]
+      summary: List active categories
+      description: FR-002, FR-004.
+      operationId: listCategories
+      responses:
+        '200':
+          description: Active categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+
+  /products:
+    get:
+      tags: [Storefront]
+      summary: List published products
+      description: |
+        Only Published products in active categories (FR-005), newest first, 24 per page with the
+        total count (FR-010). `q` matches name or product code (FR-011), ignoring diacritics and
+        treating أ/إ/آ/ا, ة/ه and ى/ي as the same letter.
+      operationId: listProducts
+      parameters:
+        - name: category_id
+          in: query
+          schema: { type: integer }
+        - name: q
+          in: query
+          description: Text contained in the product name or product code
+          schema: { type: string, maxLength: 100 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 24 }
+      responses:
+        '200':
+          description: One page of product cards
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, page_size]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductCard'
+                  total: { type: integer, example: 120 }
+                  page: { type: integer, example: 1 }
+                  page_size: { type: integer, example: 24 }
+
+  /products/{id}:
+    get:
+      tags: [Storefront]
+      summary: Get one published product
+      description: |
+        The product page and its direct address (FR-016, FR-N4). Only specification rows
+        marked verified are returned (FR-022). Draft products and products in an inactive
+        category are 404.
+      operationId: getProduct
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Product page data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /delivery-areas:
+    get:
+      tags: [Storefront]
+      summary: List active delivery areas with fees
+      description: FR-045. Sorted by name.
+      operationId: listDeliveryAreas
+      responses:
+        '200':
+          description: Active delivery areas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeliveryArea'
+
+  /orders:
+    post:
+      tags: [Orders]
+      summary: Place a guest order (cash on delivery)
+      description: |
+        Validates every field, product status and stock at the moment of submission (FR-051).
+        On any failure nothing is created. On success the order and its stock changes are saved
+        together or not at all (FR-052, NFR-022), with status New and payment Unpaid (FR-053).
+        Prices come from the database, never from the request. Every active staff account is
+        emailed within 1 minute (FR-N1); an email failure never affects the order (NFR-009).
+
+        Lines for the same product are merged first. Then at most 20 products, 1 to 99 each.
+        Field problems are 422 (reasons include INVALID_PHONE, NOT_AVAILABLE on delivery_area_id
+        when the area is missing or inactive, TOO_MANY_ITEMS, TOO_BIG with product_id).
+        Item problems are 409 ITEMS_UNAVAILABLE with one entry per item:
+        `{ field: items, product_id, reason }`, reason NOT_AVAILABLE (missing, unpublished or in an
+        inactive category), OUT_OF_STOCK or INSUFFICIENT_STOCK.
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreate'
+      responses:
+        '201':
+          description: Order saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderConfirmation'
+        '409':
+          description: ITEMS_UNAVAILABLE. A quantity is more than the stock, or an item is no longer available
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /orders/track:
+    post:
+      tags: [Orders]
+      summary: Track an order
+      description: |
+        Needs the order number together with the phone used on that order (FR-058). A wrong
+        number or a wrong phone returns the same 404 (NFR-016). Uses POST so the phone number
+        never appears in a URL. An unreadable phone also returns that 404. Limited to 10 lookups
+        per IP per hour, counted for every lookup (NFR-013). Never returns the address or phone (NFR-017).
+      operationId: trackOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackRequest'
+      responses:
+        '200':
+          description: Order status with the time of each change (FR-059)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /admin/auth/login:
+    post:
+      tags: [Admin auth]
+      summary: Log in as staff or owner
+      description: |
+        FR-066. Sets the `admin_session` cookie (httpOnly, Secure in production, SameSite=Strict,
+        expires after 12 hours). The token is never in the response body.
+        An unknown email, a wrong password and a deactivated account (FR-N2) all return the same
+        401 INVALID_CREDENTIALS. Blocked for 15 minutes after 5 failed attempts from one IP (NFR-013).
+      operationId: adminLogin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 150 }
+                password: { type: string, format: password, maxLength: 200 }
+      responses:
+        '200':
+          description: Logged in
+          headers:
+            Set-Cookie:
+              description: '`admin_session=<token>; Path=/; HttpOnly; SameSite=Strict; Expires=...` (plus `Secure` in production)'
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [staff]
+                properties:
+                  staff:
+                    $ref: '#/components/schemas/Staff'
+        '401':
+          description: Wrong email or password, or the account is deactivated (code INVALID_CREDENTIALS)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /admin/auth/logout:
+    post:
+      tags: [Admin auth]
+      summary: Log out
+      operationId: adminLogout
+      security:
+        - cookieAuth: []
+      description: Deletes the session, so the cookie stops working at once, and clears the cookie.
+      responses:
+        '204':
+          description: Logged out
+          headers:
+            Set-Cookie:
+              description: Clears `admin_session` (Max-Age=0)
+              schema: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/staff:
+    get:
+      tags: [Admin staff]
+      summary: List staff accounts (Owner only)
+      description: FR-N2, FR-N3.
+      operationId: listStaff
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Staff accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Staff'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin staff]
+      summary: Create a staff account (Owner only)
+      description: |
+        FR-N2. The email is saved trimmed and lower-case (login is not case-sensitive). An owner may
+        create other owners. An email that is already used returns 422 with
+        `{ field: email, reason: TAKEN }`.
+      operationId: createStaff
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 150 }
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  description: 8 characters minimum, at most 72 bytes (bcrypt limit; an Arabic letter is 2 bytes)
+                role:
+                  $ref: '#/components/schemas/StaffRole'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Staff'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/staff/{id}:
+    patch:
+      tags: [Admin staff]
+      summary: Deactivate or reactivate a staff account (Owner only)
+      description: |
+        A deactivated account can no longer log in, and all its sessions end at once (FR-N2).
+        An owner cannot deactivate their own account (409 CANNOT_DEACTIVATE_SELF).
+      operationId: updateStaff
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/StaffIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_active]
+              properties:
+                is_active: { type: boolean }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Staff'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: An owner tried to deactivate their own account (code CANNOT_DEACTIVATE_SELF)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/staff/{id}/reset-password:
+    post:
+      tags: [Admin staff]
+      summary: Reset a staff password (Owner only)
+      description: |
+        FR-N2. All sessions of that account end, so it must log in again with the new password.
+        When owners reset their own password, the session they are using is kept.
+      operationId: resetStaffPassword
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/StaffIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                new_password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  description: 8 characters minimum, at most 72 bytes
+      responses:
+        '204':
+          description: Password reset
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/categories:
+    get:
+      tags: [Admin categories]
+      summary: List all categories, including inactive
+      operationId: adminListCategories
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Admin categories]
+      summary: Create a category
+      description: FR-068.
+      operationId: adminCreateCategory
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/categories/{id}:
+    patch:
+      tags: [Admin categories]
+      summary: Rename or deactivate a category
+      operationId: adminUpdateCategory
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name_ar: { type: string, maxLength: 100 }
+                is_active: { type: boolean }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [Admin categories]
+      summary: Delete a category
+      description: Refused with 409 while the category still has active products (FR-068).
+      operationId: adminDeleteCategory
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The category still has active products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/products:
+    get:
+      tags: [Admin products]
+      summary: List all products, including drafts
+      description: Newest first. `q` works like the storefront search.
+      operationId: adminListProducts
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/ProductStatus'
+        - name: category_id
+          in: query
+          schema: { type: integer }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 24 }
+      responses:
+        '200':
+          description: One page of products
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, page_size]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AdminProduct'
+                  total: { type: integer }
+                  page: { type: integer }
+                  page_size: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Admin products]
+      summary: Create a product
+      description: FR-067a. New products start as Draft.
+      operationId: adminCreateProduct
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/products/{id}:
+    get:
+      tags: [Admin products]
+      summary: Get one product, including unverified specs
+      operationId: adminGetProduct
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Product
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Admin products]
+      summary: Edit a product
+      description: |
+        FR-067a, FR-071. Specification rows are saved as sent. On a Published product, an edit
+        that breaks the publish rules (price 0, inactive category) is refused with 409; unpublish first.
+      operationId: adminUpdateProduct
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductUpdate'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '409':
+          description: |
+            The publish rules are not met (code PUBLISH_REQUIREMENTS). `errors` lists each one:
+            images MAIN_IMAGE_REQUIRED, category_id CATEGORY_INACTIVE, price_usd PRICE_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /admin/products/{id}/publish:
+    post:
+      tags: [Admin products]
+      summary: Publish a product
+      description: |
+        FR-067b. Draft to Published. Needs a main image, an active category and a price above 0.
+        Publishing a published product changes nothing.
+      operationId: adminPublishProduct
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: |
+            The publish rules are not met (code PUBLISH_REQUIREMENTS). `errors` lists each one:
+            images MAIN_IMAGE_REQUIRED, category_id CATEGORY_INACTIVE, price_usd PRICE_REQUIRED.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+
+  /admin/products/{id}/unpublish:
+    post:
+      tags: [Admin products]
+      summary: Unpublish a product
+      description: FR-067b. Published to Draft.
+      operationId: adminUnpublishProduct
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Unpublished
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/products/{id}/stock:
+    put:
+      tags: [Admin products]
+      summary: Set stock quantity
+      description: FR-070. A whole number of 0 or more. A one-of-a-kind piece has stock 1.
+      operationId: adminSetStock
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stock_qty]
+              properties:
+                stock_qty: { type: integer, minimum: 0, example: 1 }
+      responses:
+        '200':
+          description: Stock saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminProduct'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/products/{id}/images:
+    post:
+      tags: [Admin products]
+      summary: Upload a product image
+      description: |
+        FR-069. JPG, PNG or WebP up to 5 MB, checked by file content and not by extension
+        (NFR-015). Stored as one WebP of at most 1600 px and 300 KB (NFR-005), metadata removed.
+        The first image of a product becomes its main image. At most 10 images per product.
+        422 reasons on `file`: REQUIRED, TOO_LARGE, UNSUPPORTED_TYPE, UNREADABLE_IMAGE.
+      operationId: adminUploadImage
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Image saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The product already has 10 images (code IMAGE_LIMIT_REACHED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '503':
+          description: Image storage is not configured (code STORAGE_NOT_CONFIGURED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/products/{id}/images/{image_id}:
+    patch:
+      tags: [Admin products]
+      summary: Choose the main image or reorder
+      description: |
+        FR-069. `is_main: true` makes this the main image and clears it on the product's other
+        images (a main image is replaced by choosing another one, not unset).
+      operationId: adminUpdateImage
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+        - name: image_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                is_main: { type: boolean, enum: [true] }
+                sort_order: { type: integer, minimum: 0, maximum: 1000 }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      tags: [Admin products]
+      summary: Delete a product image
+      description: |
+        If it was the main image, the next image by sort_order becomes main. If no image remains
+        and the product is Published, it goes back to Draft.
+      operationId: adminDeleteImage
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+        - name: image_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '204':
+          description: Deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/delivery-areas:
+    get:
+      tags: [Admin delivery areas]
+      summary: List all delivery areas, including inactive
+      description: Sorted by name.
+      operationId: adminListDeliveryAreas
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Delivery areas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeliveryArea'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Admin delivery areas]
+      summary: Create a delivery area with its fee
+      description: |
+        FR-095. Names are unique: a name already used is 422 `{ field: name_ar, reason: TAKEN }`.
+        The fee must be above 0. Areas are never deleted, only deactivated.
+      operationId: adminCreateDeliveryArea
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryAreaInput'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryArea'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/delivery-areas/{id}:
+    patch:
+      tags: [Admin delivery areas]
+      summary: Change an area's name, fee, or active flag
+      description: |
+        A new fee applies only to orders placed after the change (FR-095); existing orders keep
+        the fee they were placed with. A name already used is 422 TAKEN. Deactivated areas
+        disappear from checkout.
+      operationId: adminUpdateDeliveryArea
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name_ar: { type: string, minLength: 1, maxLength: 100 }
+                fee_usd: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
+                is_active: { type: boolean }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryArea'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+
+  /admin/orders:
+    get:
+      tags: [Admin orders]
+      summary: List orders, newest first
+      description: FR-089. Filter by status, or find an order by order number or customer phone.
+      operationId: adminListOrders
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - name: q
+          in: query
+          description: |
+            Part of the order number (any case) or part of the customer phone. Phone digits are
+            compared with the stored E.164 form, leading zeros dropped, at least 3 digits.
+          schema: { type: string, maxLength: 50 }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 24 }
+      responses:
+        '200':
+          description: One page of orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, page_size]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OrderSummary'
+                  total: { type: integer }
+                  page: { type: integer }
+                  page_size: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/orders/{id}:
+    get:
+      tags: [Admin orders]
+      summary: Get one order with items and status history
+      description: FR-090.
+      operationId: adminGetOrder
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      responses:
+        '200':
+          description: Order detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOrder'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/orders/{id}/status:
+    post:
+      tags: [Admin orders]
+      summary: Change the order status
+      description: |
+        FR-091. Allowed: New to Confirmed to Out for delivery to Delivered, and New or Confirmed
+        to Cancelled. The staff account and time are recorded. Cancelling restocks the items
+        exactly once (FR-063). Any other change returns 409 STATUS_CHANGE_NOT_ALLOWED.
+        A Paid order cannot be cancelled: 409 ORDER_PAID.
+      operationId: adminChangeOrderStatus
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  $ref: '#/components/schemas/OrderStatus'
+      responses:
+        '200':
+          description: Status changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOrder'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: STATUS_CHANGE_NOT_ALLOWED or ORDER_PAID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /admin/orders/{id}/payment-status:
+    put:
+      tags: [Admin orders]
+      summary: Set the payment status
+      description: |
+        FR-092. Separate from the order status. Cash on delivery is marked Paid when the driver
+        hands over the money. Allowed at any order status except Cancelled (409 ORDER_CANCELLED).
+      operationId: adminSetPaymentStatus
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/OrderIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [payment_status]
+              properties:
+                payment_status:
+                  $ref: '#/components/schemas/PaymentStatus'
+      responses:
+        '200':
+          description: Payment status saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOrder'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: ORDER_CANCELLED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: admin_session
+      description: Session cookie set by POST /admin/auth/login
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer }
+    StaffIdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    OrderIdPath:
+      name: id
+      in: path
+      required: true
+      description: Order UUID. Used only in admin URLs; customers track by order number + phone (FR-058).
+      schema: { type: string, format: uuid }
+
+  responses:
+    Unauthorized:
+      description: No valid session. Send the user back to the login page.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The account's role cannot call this endpoint.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found. A wrong order number and a wrong phone give the same message.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Rate limit reached (code RATE_LIMITED).
+      headers:
+        Retry-After:
+          description: Seconds until the next attempt is allowed
+          schema: { type: integer }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationFailed:
+      description: A field is missing or invalid. Nothing was saved.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
+
+  schemas:
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: NOT_FOUND }
+        message: { type: string }
+
+    ValidationError:
+      type: object
+      required: [code, message, errors]
+      properties:
+        code: { type: string, example: VALIDATION_FAILED }
+        message: { type: string }
+        errors:
+          type: array
+          description: Which field or item failed (FR-051)
+          items:
+            type: object
+            required: [field, reason]
+            properties:
+              field: { type: string, example: phone }
+              product_id: { type: integer, nullable: true }
+              reason: { type: string, example: REQUIRED }
+
+    ProductStatus:
+      type: string
+      enum: [draft, published]
+
+    OrderStatus:
+      type: string
+      enum: [new, confirmed, out_for_delivery, delivered, cancelled]
+
+    PaymentStatus:
+      type: string
+      enum: [unpaid, paid]
+
+    StaffRole:
+      type: string
+      enum: [owner, staff]
+      default: staff
+
+    Category:
+      type: object
+      required: [id, name_ar, is_active]
+      properties:
+        id: { type: integer }
+        name_ar: { type: string, example: مسابح }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    CategoryInput:
+      type: object
+      required: [name_ar]
+      properties:
+        name_ar: { type: string, maxLength: 100 }
+
+    ProductCard:
+      type: object
+      required: [id, name_ar, price_usd, in_stock, url_path]
+      properties:
+        id: { type: integer }
+        name_ar: { type: string }
+        price_usd: { type: number, multipleOf: 0.01, example: 45.00 }
+        in_stock: { type: boolean, description: In stock or Out of stock label }
+        main_image_url: { type: string, format: uri, nullable: true }
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
+
+    SpecRow:
+      type: object
+      required: [label, value]
+      properties:
+        label: { type: string, maxLength: 50, example: العيار }
+        value: { type: string, maxLength: 200, example: '925' }
+
+    AdminSpecRow:
+      allOf:
+        - $ref: '#/components/schemas/SpecRow'
+        - type: object
+          required: [verified]
+          properties:
+            verified:
+              type: boolean
+              description: Unverified rows are hidden on the storefront (FR-022)
+
+    ProductImage:
+      type: object
+      required: [id, url, is_main, sort_order]
+      properties:
+        id: { type: integer }
+        url: { type: string, format: uri }
+        is_main: { type: boolean }
+        sort_order: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    ProductPage:
+      type: object
+      required: [id, category_id, name_ar, price_usd, in_stock, images, specs, url_path]
+      properties:
+        id: { type: integer }
+        category_id: { type: integer }
+        product_code: { type: string }
+        name_ar: { type: string }
+        description_ar: { type: string, nullable: true }
+        price_usd: { type: number, multipleOf: 0.01 }
+        in_stock: { type: boolean }
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        specs:
+          type: array
+          description: Verified rows only
+          items:
+            $ref: '#/components/schemas/SpecRow'
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
+
+    AdminProduct:
+      type: object
+      required: [id, category_id, product_code, name_ar, price_usd, stock_qty, status, specs, images, url_path]
+      properties:
+        id: { type: integer }
+        category_id: { type: integer }
+        product_code: { type: string }
+        name_ar: { type: string }
+        description_ar: { type: string, nullable: true }
+        price_usd: { type: number, multipleOf: 0.01 }
+        stock_qty: { type: integer, minimum: 0 }
+        status:
+          $ref: '#/components/schemas/ProductStatus'
+        specs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminSpecRow'
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        url_path:
+          type: string
+          example: /products/123-خاتم-فضة
+          description: Product page address (FR-N4). Only the id is used to find the product.
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time, nullable: true }
+
+    ProductInput:
+      type: object
+      required: [category_id, name_ar, product_code, price_usd]
+      properties:
+        category_id: { type: integer, description: Must exist (422 NOT_FOUND) }
+        name_ar: { type: string, minLength: 1, maxLength: 200 }
+        product_code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,50}$'
+          description: Letters, digits, - and _; saved upper-case. A code already used is 422 TAKEN.
+        description_ar: { type: string, maxLength: 5000, nullable: true }
+        price_usd: { type: number, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
+        stock_qty: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+        specs:
+          type: array
+          maxItems: 30
+          description: Replaces the whole list when sent
+          items:
+            $ref: '#/components/schemas/AdminSpecRow'
+
+    ProductUpdate:
+      type: object
+      minProperties: 1
+      description: Any subset of the fields. Stock and status have their own endpoints.
+      properties:
+        category_id: { type: integer }
+        name_ar: { type: string, minLength: 1, maxLength: 200 }
+        product_code:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,50}$'
+          description: Letters, digits, - and _; saved upper-case. A code already used is 422 TAKEN.
+        description_ar: { type: string, maxLength: 5000, nullable: true }
+        price_usd: { type: number, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
+        specs:
+          type: array
+          maxItems: 30
+          description: Replaces the whole list when sent
+          items:
+            $ref: '#/components/schemas/AdminSpecRow'
+
+    DeliveryArea:
+      type: object
+      required: [id, name_ar, fee_usd, is_active]
+      properties:
+        id: { type: integer }
+        name_ar: { type: string, example: بيروت }
+        fee_usd: { type: number, multipleOf: 0.01, example: 3.00 }
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    DeliveryAreaInput:
+      type: object
+      required: [name_ar, fee_usd]
+      properties:
+        name_ar: { type: string, minLength: 1, maxLength: 100, description: Unique }
+        fee_usd: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 99999999.99, multipleOf: 0.01 }
+
+    OrderCreate:
+      type: object
+      required: [customer_name, phone, city, street_address, delivery_area_id, items]
+      properties:
+        customer_name: { type: string, maxLength: 100 }
+        phone:
+          type: string
+          maxLength: 30
+          example: '71 123 456'
+          description: Any country. Without a country code it is read as Lebanese. Stored as E.164.
+        city: { type: string, maxLength: 100 }
+        street_address: { type: string, maxLength: 300 }
+        delivery_area_id: { type: integer }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: Lines for the same product are merged; then at most 20 products, 99 each.
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: integer }
+              quantity: { type: integer, minimum: 1, maximum: 99 }
+
+    OrderConfirmation:
+      type: object
+      required: [order_number, total_usd, payment_method, tracking_url]
+      properties:
+        order_number: { type: string, example: HS-7K3P9Q }
+        subtotal_usd: { type: number, multipleOf: 0.01 }
+        delivery_fee_usd: { type: number, multipleOf: 0.01 }
+        total_usd: { type: number, multipleOf: 0.01 }
+        payment_method: { type: string, enum: [cash_on_delivery] }
+        tracking_url:
+          type: string
+          example: /track?order_number=HS-7K3P9Q
+          description: Path of the tracking page with the number filled in, never the phone (FR-055)
+
+    TrackRequest:
+      type: object
+      required: [order_number, phone]
+      properties:
+        order_number: { type: string }
+        phone: { type: string }
+
+    StatusChange:
+      type: object
+      required: [status, changed_at]
+      properties:
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        changed_at: { type: string, format: date-time }
+
+    TrackResponse:
+      type: object
+      required: [order_number, order_status, history]
+      properties:
+        order_number: { type: string }
+        order_status:
+          $ref: '#/components/schemas/OrderStatus'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusChange'
+
+    OrderItem:
+      type: object
+      required: [product_id, product_name, unit_price_usd, quantity]
+      properties:
+        product_id: { type: integer }
+        product_name: { type: string, description: Snapshot taken when the order was placed }
+        unit_price_usd: { type: number, multipleOf: 0.01, description: Snapshot taken when the order was placed }
+        quantity: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    OrderSummary:
+      type: object
+      required: [id, order_number, customer_name, total_usd, order_status, payment_status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        order_number: { type: string }
+        customer_name: { type: string }
+        phone: { type: string }
+        total_usd: { type: number, multipleOf: 0.01 }
+        order_status:
+          $ref: '#/components/schemas/OrderStatus'
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        created_at: { type: string, format: date-time }
+
+    AdminStatusChange:
+      allOf:
+        - $ref: '#/components/schemas/StatusChange'
+        - type: object
+          properties:
+            changed_by_staff_id:
+              type: string
+              format: uuid
+              nullable: true
+              description: Null for the first New row
+
+    AdminOrder:
+      allOf:
+        - $ref: '#/components/schemas/OrderSummary'
+        - type: object
+          required: [city, street_address, items, history]
+          properties:
+            city: { type: string }
+            street_address: { type: string }
+            delivery_area_id: { type: integer }
+            delivery_fee_usd: { type: number, multipleOf: 0.01 }
+            subtotal_usd: { type: number, multipleOf: 0.01 }
+            items:
+              type: array
+              items:
+                $ref: '#/components/schemas/OrderItem'
+            history:
+              type: array
+              items:
+                $ref: '#/components/schemas/AdminStatusChange'
+
+    Staff:
+      type: object
+      required: [id, email, role, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        role:
+          $ref: '#/components/schemas/StaffRole'
+        is_active: { type: boolean }
+        created_at: { type: string, format: date-time }
