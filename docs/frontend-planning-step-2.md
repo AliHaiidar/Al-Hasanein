@@ -8,8 +8,8 @@
 | Step 1 file | /docs/frontend-planning-step-1.md |
 | API contract link or path | `docs/al-hasanein-api-v0.openapi.yaml` (version 0.5.0) |
 | ERD / schema link or path | `docs/erd.md` (diagram), `src/prisma/schema.prisma` (source of truth) |
-| Started on | 2026-12-29 |
-| Submitted on | YYYY-MM-DD |
+| Started on | 2026-12-21 |
+| Submitted on | 2026-12-29 |
 
 > **What this step produces:** the build list for the Step 3 prototype. The rows filled in Part A that are not "n/a"
 > are the routes of the state gallery.
