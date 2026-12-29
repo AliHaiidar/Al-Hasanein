@@ -57,9 +57,9 @@ Access: **public** = anyone; **session** = any logged-in staff account (Owner or
 | 9 | Delivery information | `/delivery` | Delivery rules and fees per area (FR-008) | `GET /delivery-areas` | public | no |
 | 10 | Privacy | `/privacy` | Privacy page linked from checkout (FR-008) | none (static text) | public | no |
 | 11 | Returns | `/returns` | Returns page linked from checkout (FR-008) | none (static text) | public | no |
-| 12 | Sign up | none | Not built: guests only (FR-001); staff accounts are created by the Owner (FR-N2) | none | n/a | no |
-| 13 | Admin sign in | `/admin/login?next=` | Email + password login; returns to `next` after a 401 (FR-066) | `POST /admin/auth/login` | public | no |
-| 14 | Forgot password | none | Not built: there is no self-service reset. The Owner resets staff passwords on screen 24 (FR-N2). See Findings #6 | none | n/a | no |
+| 12 | Sign up | none: typing `/signup` or `/admin/signup` shows Not found (26) | Not built: guests only (FR-001); staff accounts are created by the Owner (FR-N2) | none | n/a | no |
+| 13 | Admin sign in | `/admin/login?next=` | Email + password login; returns to `next` after a 401 (FR-066). `next` is used only if it is a path starting with `/admin/` (no scheme, host, `//` or `/\`); otherwise the user goes to `/admin/orders`. The storefront has no link to it: staff type the URL or use a bookmark | `POST /admin/auth/login` | public | no |
+| 14 | Forgot password | none: typing `/admin/forgot-password` shows Not found (26) | Not built: there is no self-service reset. The Owner resets staff passwords on screen 24 (FR-N2). See Findings #6 | none | n/a | no |
 | 15 | Admin menu / sign out | every `/admin/*` page | Navigation; "Staff" entry shown to the Owner only; Sign out | `POST /admin/auth/logout` | session | no |
 | 16 | Orders list | `/admin/orders?status=&q=&page=` | Newest first, filter by status, search by number or phone (FR-089) | `GET /admin/orders` | session | no |
 | 17 | Order detail | `/admin/orders/{id}` | Customer, items, totals, history; change status and payment (FR-090..FR-092) | `GET /admin/orders/{id}`, `POST /admin/orders/{id}/status`, `PUT /admin/orders/{id}/payment-status` | session | no |
@@ -70,10 +70,11 @@ Access: **public** = anyone; **session** = any logged-in staff account (Owner or
 | 22 | Delivery areas | `/admin/delivery-areas` | List, create, change fee, deactivate (FR-095) | `GET /admin/delivery-areas`, `POST /admin/delivery-areas`, `PATCH /admin/delivery-areas/{id}` | session | no |
 | 23 | Staff accounts | `/admin/staff` | List, create, deactivate / reactivate (FR-N2) | `GET /admin/staff`, `POST /admin/staff`, `PATCH /admin/staff/{id}` | role:owner | no |
 | 24 | Reset password (Owner) | modal on `/admin/staff` | Set a new password for an account; ends its sessions (FR-N2) | `POST /admin/staff/{id}/reset-password` | role:owner | no |
-| 25 | Settings / profile | none | Not built in v0: no endpoint returns the signed-in account. See Findings #2 | none | n/a | no |
+| 25 | Settings / profile | none | Not built in v0: no endpoint returns the signed-in account. See Findings #2 (accepted) | none | n/a | no |
 | 26 | Not found | any unknown route (storefront and admin) | Message plus a link to the catalog, no technical details (FR-009) | none | public | no |
 | 27 | Unauthorized (403) | shown in place on any `/admin/*` page that returns 403 | "You do not have access to this page" with a link to the orders list | none (shown when an endpoint returns 403) | session | no |
 | 28 | Global error | shown in place on any route | Generic Arabic error with Retry; no technical details | none | public | no |
+| 29 | Store settings | `/admin/settings` | Store name, phone, WhatsApp, Instagram, support hours and FAQ text, shown on Home, the footer and FAQ (FR-002, FR-007, FR-085) | none yet: proposed `GET /store-settings` and `PUT /admin/store-settings` (Findings #1) | role:owner | no |
 
 ### B.2 Page or modal decisions
 
@@ -106,6 +107,7 @@ those open correctly when pasted. The cart lives in the browser only, and a cart
 ### B.4 Audit 1: screens with no endpoint
 
 - Home (1): the store name, phone, WhatsApp, Instagram and support hours (FR-002, FR-007) have no endpoint. Findings #1.
+- Store settings (29): its endpoints are proposed, not in the contract yet. Findings #1.
 - FAQ (8): the question and answer text has no endpoint. Findings #1.
 - Privacy (10) and Returns (11): static text pages; no data. Kept static, covered by Findings #1.
 - Settings / profile (25): no endpoint returns the signed-in account. Findings #2.
@@ -147,13 +149,13 @@ The guest opens `/` or `/products`, picks a category or searches. Calls `GET /ca
   - User loses: nothing.
 - Client validation fails: search text over 100 characters is cut before sending; a page number below 1 goes to page 1.
   - User loses: nothing.
-- Server validation fails (400 / 422): a hand-edited URL (for example `page=abc`) returns 422; show page 1 of the
-  catalog without filters.
+- Server validation fails (400 / 422): a hand-edited URL (for example `page=abc`) returns 422 from the server, but
+  the contract declares only 200 for `GET /products` (Findings #9). Show page 1 of the catalog without filters.
   - User loses: the broken filter only.
 - Conflict (409): n/a, these GET endpoints never return 409.
   - User loses: nothing.
-- Not found (404): n/a for lists; an unknown `category_id` returns an empty list, shown as "no products in this
-  category" with a link to the whole catalog.
+- Not found (404): n/a, list endpoints never return 404. An unknown `category_id` is a 200 with an empty list, shown
+  as "no products in this category" with a link to the whole catalog.
   - User loses: nothing.
 - Server or network failure: show the global error message in Arabic with a Retry button.
   - User loses: nothing (no input on this screen).
@@ -278,7 +280,7 @@ The confirmation shows the order number, total, cash on delivery and the trackin
 
 | Step | 401 | 403 | Client validation | 400 | 409 | 404 | 500 / network | Slow | Success |
 |---|---|---|---|---|---|---|---|---|---|
-| 1 Browse (`GET /categories`, `GET /products`) | n/a: public | n/a: public | yes | yes (as 422) | n/a: GET never 409 | yes (empty list) | yes | yes | yes |
+| 1 Browse (`GET /categories`, `GET /products`) | n/a: public | n/a: public | yes | yes (422, not declared: Findings #9) | n/a: GET never 409 | n/a: an empty list is a 200, not a 404 | yes | yes | yes |
 | 2 Product page (`GET /products/{id}`) | n/a: public | n/a: public | yes | n/a: bad id is 404 | n/a: GET never 409 | yes | yes | yes | yes |
 | 3 Cart and checkout form (`GET /products/{id}`, `GET /delivery-areas`) | n/a: public | n/a: public | yes | n/a: reads only | n/a: reads only | yes | yes | yes | yes |
 | 4 Confirm (`POST /orders`) | n/a: public | n/a: public | yes | yes (as 422) | yes | n/a: never 404 | yes | yes | yes |
@@ -293,7 +295,8 @@ The confirmation shows the order number, total, cash on delivery and the trackin
 - Validation failed: empty email or password is caught on the form; wrong credentials give one `401
   INVALID_CREDENTIALS` message for every cause; after 5 failures, `429` with the wait time. The email stays filled in.
 - Server failed: error with Retry; the email stays filled in.
-- Success: cookie set; go to `next` or the orders list.
+- Success: cookie set; go to `next` if it is a path starting with `/admin/` (no scheme, host, `//` or `/\`),
+  otherwise to the orders list. A login link whose `next` points to another site therefore lands on the orders list.
 
 #### Flow: Process an order (Orders list, Order detail)
 
@@ -344,19 +347,24 @@ The confirmation shows the order number, total, cash on delivery and the trackin
 
 | # | Screen or flow | What is missing or wrong in the contract | Proposed change | Status (mentor) |
 |---|---|---|---|---|
-| 1 | Home (1), FAQ (8), footer on every page | No endpoint for store settings: name, phone, WhatsApp, Instagram, support hours (FR-002, FR-007) and FAQ text (FR-085). This is still an open decision in the project (config file or database table). | Either a config file read at build time (no endpoint), or `GET /store-settings` (public) plus `PUT /admin/store-settings` (Owner). Decide before the storefront step. | |
-| 2 | Admin menu (15), Settings (25) | No "who am I" endpoint. The UI cannot know the signed-in role (to hide the Staff menu from Staff, FR-N3), cannot check the session when an admin page first loads, and the Owner cannot find their own id to change their own password. | Add `GET /admin/auth/me` returning `{ id, email, role }`; 401 without a session. | |
-| 3 | Order detail (17) history | `AdminStatusChange.changed_by_staff_id` is only a UUID. Staff cannot call `GET /admin/staff` (Owner only), so the screen cannot show who made each change (FR-091 asks to record who). | Add `changed_by_email` (nullable) to `AdminStatusChange` in the response. | |
-| 4 | Checkout, step 4 (Slow branch) | After the 10-second timeout (NFR-010), Retry can place a second order if the first one did reach the server. The contract has no way to send the same order twice safely. | Accept for v0 (duplicate-submit protection is v1). In v1, add an `Idempotency-Key` header to `POST /orders`. | |
-| 5 | Order detail (17) | The UI must repeat the allowed status changes table (FR-091) to know which buttons to show; the two copies can drift apart. | Add `allowed_next_statuses: OrderStatus[]` to `AdminOrder`. | |
-| 6 | Forgot password (14) | There is no self-service password reset. Staff ask the Owner. If the only Owner forgets their password, nothing can reset it (`create-owner` refuses once an owner exists). | No endpoint (keep the admin surface small). Add an operator script to reset an Owner's password from the server, and document it. | |
-| 7 | Cart (4) | Refreshing the cart takes one `GET /products/{id}` per line (up to 20 calls). | Accept for v0 (at most 20 lines), or add an `ids` filter to `GET /products` later if it is slow. | |
-| 8 | Orders list (16) | Staff cannot list delivered but still unpaid orders (cash to collect); only `status` and `q` filters exist. FR-089 does not ask for it. | Optional: add a `payment_status` query filter to `GET /admin/orders`. | |
+| 1 | Home (1), FAQ (8), footer on every page | No endpoint for store settings: name, phone, WhatsApp, Instagram, support hours (FR-002, FR-007) and FAQ text (FR-085). Decided on 2026-12-29: a database table. | A `store_settings` table, `GET /store-settings` (public) and `PUT /admin/store-settings` (Owner), edited on screen 29. | pending (decision made: database table) |
+| 2 | Admin menu (15), Settings (25) | No "who am I" endpoint. The UI cannot know the signed-in role (to hide the Staff menu from Staff, FR-N3), cannot check the session when an admin page first loads, and the Owner cannot find their own id to change their own password. | Add `GET /admin/auth/me` returning `{ id, email, role }`; 401 without a session. | accepted |
+| 3 | Order detail (17) history | `AdminStatusChange.changed_by_staff_id` is only a UUID. Staff cannot call `GET /admin/staff` (Owner only), so the screen cannot show who made each change (FR-091 asks to record who). | Add `changed_by_email` (nullable) to `AdminStatusChange` in the response. | accepted |
+| 4 | Checkout, step 4 (Slow branch) | After the 10-second timeout (NFR-010), Retry can place a second order if the first one did reach the server. The contract has no way to send the same order twice safely. | Accept for v0 (duplicate-submit protection is v1). In v1, add an `Idempotency-Key` header to `POST /orders`. | accepted (v1) |
+| 5 | Order detail (17) | The UI must repeat the allowed status changes table (FR-091) to know which buttons to show; the two copies can drift apart. | Add `allowed_next_statuses: OrderStatus[]` to `AdminOrder`. | rejected: the 409 on a status change already catches a stale button |
+| 6 | Forgot password (14) | There is no self-service password reset. Staff ask the Owner. If the only Owner forgets their password, nothing can reset it (`create-owner` refuses once an owner exists). | No endpoint (keep the admin surface small). Add an operator script to reset an Owner's password from the server, and document it. | rejected: a backend script, not an endpoint |
+| 7 | Cart (4) | Refreshing the cart takes one `GET /products/{id}` per line (up to 20 calls). | Accept for v0 (at most 20 lines), or add an `ids` filter to `GET /products` later if it is slow. | rejected: fine for 20 lines, revisit only if slow |
+| 8 | Orders list (16) | Staff cannot list delivered but still unpaid orders (cash to collect); only `status` and `q` filters exist. FR-089 does not ask for it. | Optional: add a `payment_status` query filter to `GET /admin/orders`. | rejected: FR-089 does not ask for it, a feature idea |
+| 9 | Browse, step 1 (`GET /products`) | The contract declares only 200, but the server returns `422 VALIDATION_FAILED` for an invalid query (for example `page=abc`, `page_size=99`). | Declare `422` (ValidationFailed) on `GET /products`, and on `GET /admin/products` and `GET /admin/orders`, which validate their query the same way. | |
 
 **Notes:**
 - How I checked: every endpoint in the contract was matched to a screen row (B.5); every screen was checked for data
   with no endpoint (B.4); every step of the primary flow was checked for each status code the endpoint can return.
 - The contract uses 422 for validation errors and never returns 400. The 400 column of C.2 refers to that 422.
+- Revised on 2026-12-29 after the mentor review: the Browse step now matches the contract (404 is n/a, the undeclared
+  422 is Findings #9), the `next=` check is written out (screen 13 and the sign-in flow), typed sign-up and
+  forgot-password URLs show Not found (screens 12 and 14), finding #1 is decided as a database table (screen 29
+  added), and the mentor's statuses are recorded.
 
 ---
 
